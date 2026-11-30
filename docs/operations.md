@@ -69,3 +69,15 @@ or Trash → Restore for a deleted diagram.
 
 `npm run build && npm start`. Schema migrations run at start inside a transaction each; a failing migration stops
 the server before it accepts connections, leaving the database as it was. Take a backup before upgrading.
+
+## Tests
+
+`npm test` runs every `tests/*.test.mts` (server tests use a throwaway PGlite directory). Generated PostgreSQL DDL is
+executed on PGlite. To also execute the MySQL DDL on a real MySQL 8 server:
+
+```sh
+docker run -d --name erd-mysql-test -e MYSQL_ROOT_PASSWORD=erdtest mysql:8.4
+MYSQL_TEST_CONTAINER=erd-mysql-test npm test        # MYSQL_TEST_PASSWORD if not "erdtest"
+```
+
+Without `MYSQL_TEST_CONTAINER` the MySQL test is skipped.
