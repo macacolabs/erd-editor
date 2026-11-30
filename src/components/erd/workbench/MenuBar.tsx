@@ -12,7 +12,8 @@ import {
 } from "../app-stores";
 import { useCollabStore } from "../collab";
 import { useLocaleStore, useT } from "../i18n";
-import { useNotationStore } from "../notation";
+import { useNotationStore, useSqlDialectStore } from "../notation";
+import { DIALECT_LABEL, SQL_DIALECTS } from "../sql";
 import { useCanvasActions } from "../canvas-actions";
 import { exportDiagramJson, readDiagramFile } from "../file-io";
 import { useWorkbenchStore } from "../workbench";
@@ -170,7 +171,14 @@ export function MenuBar() {
         { label: t("menu.saveJson"), onClick: downloadJson, disabled: entityCount === 0 },
         "separator",
         { label: t("menu.exportPng"), onClick: actions.exportPng, disabled: entityCount === 0 },
-        { label: t("menu.exportSql"), onClick: actions.exportSql, disabled: entityCount === 0 },
+        ...SQL_DIALECTS.map((d): MenuItem => ({
+          label: t("menu.exportSqlAs", { db: DIALECT_LABEL[d] }),
+          onClick: () => {
+            useSqlDialectStore.getState().setDialect(d);
+            actions.exportSql();
+          },
+          disabled: entityCount === 0,
+        })),
       ],
     },
     {

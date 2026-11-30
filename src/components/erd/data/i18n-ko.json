@@ -373,5 +373,7 @@
   "entity.addColumn": "컬럼 추가",
   "canvas.zoomOut": "축소",
   "canvas.zoomIn": "확대",
-  "canvas.fitView": "화면에 맞추기"
+  "canvas.fitView": "화면에 맞추기",
+  "menu.exportSqlAs": "SQL로 내보내기 ({db})",
+  "sqlPreview.dialect": "대상 데이터베이스"
 }

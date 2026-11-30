@@ -5,6 +5,8 @@ import { useErdStore } from "../store";
 import { useT } from "../i18n";
 import { lintDoc, type Problem, type QuickFix, type Severity } from "../lint";
 import { generateSql } from "../export";
+import { DIALECT_LABEL, SQL_DIALECTS } from "../sql";
+import { useSqlDialectStore } from "../notation";
 import { hasSubtypes, toPhysical, type SubtypeMode } from "../subtype-physical";
 import { useCanvasActions } from "../canvas-actions";
 import { useWorkbenchStore, type PanelTab } from "../workbench";
@@ -87,20 +89,28 @@ function SqlView() {
   const entities = useErdStore((s) => s.entities);
   const relationships = useErdStore((s) => s.relationships);
   const [mode, setMode] = useState<SubtypeMode>("rollup");
+  const dialect = useSqlDialectStore((s) => s.dialect);
+  const setDialect = useSqlDialectStore((s) => s.setDialect);
   const [copied, setCopied] = useState(false);
   const withSubtypes = hasSubtypes(entities);
   const sql = useMemo(() => {
     if (entities.length === 0) return "";
     const tables = withSubtypes ? toPhysical(entities, relationships, mode) : entities;
     // drop the dated header line so the preview does not churn
-    return generateSql(tables, t).split("\n").slice(1).join("\n").trim();
-  }, [entities, relationships, mode, withSubtypes, t]);
+    return generateSql(tables, t, dialect).split("\n").slice(1).join("\n").trim();
+  }, [entities, relationships, mode, withSubtypes, t, dialect]);
   const seg = (on: boolean) =>
     `h-5 px-2 text-[11px] cursor-pointer ${on ? "bg-primary-container text-on-primary-container" : "text-on-surface-variant hover:bg-surface-variant"}`;
   return (
     <div className="h-full flex flex-col min-h-0">
       <div className="h-7 shrink-0 flex items-center gap-2 px-4 text-[12px] text-on-surface-variant">
-        <span>MySQL 8</span>
+        <span className="flex rounded overflow-hidden border border-outline-variant" role="group" aria-label={t("sqlPreview.dialect")}>
+          {SQL_DIALECTS.map((d) => (
+            <button key={d} className={seg(dialect === d)} onClick={() => setDialect(d)} data-testid={`sql-dialect-${d}`}>
+              {DIALECT_LABEL[d]}
+            </button>
+          ))}
+        </span>
         {withSubtypes && (
           <span className="flex rounded overflow-hidden border border-outline-variant">
             <button className={seg(mode === "rollup")} onClick={() => setMode("rollup")}>

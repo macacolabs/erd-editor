@@ -9,6 +9,7 @@ import { useT } from "./i18n";
 import { autoLayout } from "./layout";
 import { downloadSql, exportPng } from "./export";
 import { hasSubtypes, toPhysical } from "./subtype-physical";
+import { useSqlDialectStore } from "./notation";
 
 // xyflow v12 read numeric padding as a fraction of the bounds (zoom = size / (bounds * 1.3)).
 // v13 reads numbers as pixels, so express the same fit as a viewport percentage.
@@ -54,7 +55,7 @@ export function useCanvasActions() {
         if (mode !== "rollup" && mode !== "separate") return;
         tables = toPhysical(entities, relationships, mode);
       }
-      downloadSql(tables, t);
+      downloadSql(tables, t, useSqlDialectStore.getState().dialect);
     } catch (e) {
       void alertDialog(errMsg(e), t("canvas.sqlFailed"));
     }

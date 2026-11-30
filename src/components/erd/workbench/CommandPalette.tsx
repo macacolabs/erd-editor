@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useErdStore } from "../store";
 import { useAuthStore, useDiagramStore, useShareStore, useThemeStore } from "../app-stores";
 import { useLocaleStore, useT } from "../i18n";
-import { useNotationStore } from "../notation";
+import { useNotationStore, useSqlDialectStore } from "../notation";
+import { DIALECT_LABEL, SQL_DIALECTS } from "../sql";
 import { useCanvasActions } from "../canvas-actions";
 import { exportDiagramJson } from "../file-io";
 import { useWorkbenchStore } from "../workbench";
@@ -64,7 +65,15 @@ export function CommandPalette() {
         { key: "save", icon: "cloud_upload", label: t("toolbar.saveDb"), shortcut: "Ctrl+S", run: () => void useDiagramStore.getState().saveCurrent(), hidden: !authed || readOnly },
         { key: "json", icon: "download", label: t("menu.saveJson"), run: () => { const s = useErdStore.getState(); exportDiagramJson(s.entities, s.relationships, s.nodePositions, s.memos); } },
         { key: "png", icon: "image", label: t("menu.exportPng"), run: actions.exportPng },
-        { key: "sql", icon: "database", label: t("menu.exportSql"), run: actions.exportSql },
+        ...SQL_DIALECTS.map((d) => ({
+          key: `sql-${d}`,
+          icon: "database",
+          label: t("menu.exportSqlAs", { db: DIALECT_LABEL[d] }),
+          run: () => {
+            useSqlDialectStore.getState().setDialect(d);
+            actions.exportSql();
+          },
+        })),
         { key: "sqlPreview", icon: "code", label: t("palette.showSql"), run: () => wb.showPanel("sql") },
         { key: "problems", icon: "error", label: t("palette.showProblems"), run: () => wb.showPanel("problems") },
         { key: "share", icon: "share", label: t("toolbar.createShareLink"), run: () => useShareStore.getState().openModal(), hidden: !authed || currentId === null || readOnly },

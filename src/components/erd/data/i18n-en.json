@@ -373,5 +373,7 @@
   "entity.addColumn": "Add column",
   "canvas.zoomOut": "Zoom out",
   "canvas.zoomIn": "Zoom in",
-  "canvas.fitView": "Fit to screen"
+  "canvas.fitView": "Fit to screen",
+  "menu.exportSqlAs": "Export SQL ({db})",
+  "sqlPreview.dialect": "Target database"
 }
