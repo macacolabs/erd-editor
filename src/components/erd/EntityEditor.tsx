@@ -8,6 +8,8 @@ import { COLUMN_TYPES, ENTITY_COLORS } from "./doc";
 import { EditorModal } from "./EditorModal";
 import { confirmDeleteEntity } from "./actions";
 import type { Column } from "./types";
+
+const INTEGER_TYPES = new Set(["INT", "BIGINT", "SMALLINT", "TINYINT"]);
 import { SubtypeSection } from "./SubtypeSection";
 
 export function EntityEditor() {
@@ -163,6 +165,8 @@ interface ColumnRowProps {
 export function ColumnRow({ col, onUpdate, onDelete, dragging, dragOver, onDragStart, onDragEnd, onDragOver, onDrop }: ColumnRowProps) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
+  const canAutoIncrement = INTEGER_TYPES.has(col.type);
+  const autoIncrementOn = !!col.autoIncrement && canAutoIncrement;
   return (
     <div
       className={`rounded p-3 flex flex-col gap-3 group transition-colors ${expanded ? "bg-surface-variant border border-outline-variant" : "bg-surface-container border border-transparent hover:border-outline-variant"} ${dragging ? "opacity-40" : ""} ${dragOver ? "ring-1 ring-primary border-primary" : ""}`}
@@ -298,13 +302,28 @@ export function ColumnRow({ col, onUpdate, onDelete, dragging, dragOver, onDragS
               <span className="font-mono text-[11px] text-on-surface-variant">UNIQUE</span>
             </label>
           </div>
-          <label className="flex items-center gap-2 w-full" title={t("column.defaultHint")}>
+          <label
+            className={`flex items-center gap-1.5 bg-input-bg border border-outline-variant rounded px-2 py-1.5 w-full justify-center ${canAutoIncrement ? "cursor-pointer" : "opacity-50 cursor-not-allowed"}`}
+            title={t(canAutoIncrement ? "column.autoIncrementHint" : "column.autoIncrementIntOnly")}
+          >
+            <input
+              type="checkbox"
+              className="rounded border-outline-variant accent-primary w-3.5 h-3.5 cursor-pointer disabled:cursor-not-allowed"
+              checked={!!col.autoIncrement && canAutoIncrement}
+              disabled={!canAutoIncrement}
+              onChange={(e) => onUpdate(e.target.checked ? { autoIncrement: true, isNN: true } : { autoIncrement: false })}
+              data-testid="column-auto-increment"
+            />
+            <span className="font-mono text-[11px] text-on-surface-variant">AUTO INCREMENT</span>
+          </label>
+          <label className="flex items-center gap-2 w-full" title={t(autoIncrementOn ? "column.defaultDisabledByAuto" : "column.defaultHint")}>
             <span className="shrink-0 font-mono text-[11px] text-on-surface-variant">DEFAULT</span>
             <input
-              className="flex-1 min-w-0 bg-input-bg border border-outline-variant rounded px-2 py-1.5 text-on-surface font-mono text-xs focus:outline-none focus:border-primary"
-              value={col.defaultValue ?? ""}
-              placeholder={t("column.defaultPlaceholder")}
+              className="flex-1 min-w-0 bg-input-bg border border-outline-variant rounded px-2 py-1.5 text-on-surface font-mono text-xs focus:outline-none focus:border-primary disabled:opacity-50"
+              value={autoIncrementOn ? "" : (col.defaultValue ?? "")}
+              placeholder={t(autoIncrementOn ? "column.defaultAutoPlaceholder" : "column.defaultPlaceholder")}
               aria-label={t("column.defaultValue")}
+              disabled={autoIncrementOn}
               onChange={(e) => onUpdate({ defaultValue: e.target.value })}
               data-testid="column-default"
             />

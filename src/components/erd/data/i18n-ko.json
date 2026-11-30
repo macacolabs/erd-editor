@@ -379,5 +379,12 @@
   "column.defaultValue": "기본값",
   "column.defaultPlaceholder": "예: 0, Y, CURRENT_TIMESTAMP, now()",
   "column.defaultHint": "글자는 따옴표를 자동으로 붙입니다. 숫자, NULL, TRUE/FALSE, CURRENT_TIMESTAMP, 함수 호출, '…' 또는 (…)로 쓴 값은 그대로 씁니다.",
-  "lint.badDefault": "'{name}'의 기본값 {value}이(가) {type} 타입과 맞지 않습니다"
+  "lint.badDefault": "'{name}'의 기본값 {value}이(가) {type} 타입과 맞지 않습니다",
+  "column.autoIncrementHint": "값을 넣지 않으면 1씩 늘어나는 번호를 자동으로 붙입니다 (MySQL AUTO_INCREMENT / PostgreSQL IDENTITY)",
+  "column.autoIncrementIntOnly": "정수 타입(INT, BIGINT, SMALLINT, TINYINT)에서만 켤 수 있습니다",
+  "column.defaultDisabledByAuto": "자동 증가 컬럼은 기본값을 쓰지 않습니다",
+  "column.defaultAutoPlaceholder": "자동 증가",
+  "lint.autoIncNotInteger": "'{name}'은(는) {type} 타입이라 자동 증가를 쓸 수 없습니다",
+  "lint.autoIncNotKey": "자동 증가 컬럼 '{name}'이(가) PK나 UNIQUE가 아닙니다 (MySQL에서 오류)",
+  "lint.autoIncMultiple": "'{name}'에 자동 증가 컬럼이 {n}개 있습니다 (MySQL은 1개만 허용)"
 }

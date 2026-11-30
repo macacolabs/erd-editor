@@ -379,5 +379,12 @@
   "column.defaultValue": "Default value",
   "column.defaultPlaceholder": "e.g. 0, Y, CURRENT_TIMESTAMP, now()",
   "column.defaultHint": "Text is quoted for you. Numbers, NULL, TRUE/FALSE, CURRENT_TIMESTAMP, function calls and values written as '…' or (…) are kept as typed.",
-  "lint.badDefault": "Default {value} of '{name}' does not fit type {type}"
+  "lint.badDefault": "Default {value} of '{name}' does not fit type {type}",
+  "column.autoIncrementHint": "Numbers itself 1, 2, 3… when no value is given (MySQL AUTO_INCREMENT / PostgreSQL IDENTITY)",
+  "column.autoIncrementIntOnly": "Only for integer types (INT, BIGINT, SMALLINT, TINYINT)",
+  "column.defaultDisabledByAuto": "Auto-increment columns have no default value",
+  "column.defaultAutoPlaceholder": "auto increment",
+  "lint.autoIncNotInteger": "'{name}' is {type}, so it cannot auto-increment",
+  "lint.autoIncNotKey": "Auto-increment column '{name}' is not a primary key or UNIQUE (fails on MySQL)",
+  "lint.autoIncMultiple": "'{name}' has {n} auto-increment columns (MySQL allows one)"
 }

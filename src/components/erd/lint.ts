@@ -65,6 +65,18 @@ export function lintDoc(doc: Pick<Doc, "entities" | "relationships">): Problem[]
     if (!e.columns.some((c) => c.isPK))
       push({ severity: "warning", code: "lint.noPk", vars: { name: e.name }, entityId: e.id, where: e.name, fix: { kind: "addPk", entityId: e.id } });
 
+    // auto increment: integer only; MySQL also wants it indexed and only one per table
+    const autos = e.columns.filter((c) => c.autoIncrement);
+    for (const c of autos) {
+      const where = `${e.name}.${c.name}`;
+      if (!["INT", "BIGINT", "SMALLINT", "TINYINT"].includes(c.type))
+        push({ severity: "warning", code: "lint.autoIncNotInteger", vars: { name: c.name, type: c.type || "?" }, entityId: e.id, where });
+      else if (!c.isPK && !c.isUnique)
+        push({ severity: "warning", code: "lint.autoIncNotKey", vars: { name: c.name }, entityId: e.id, where });
+    }
+    if (autos.length > 1)
+      push({ severity: "warning", code: "lint.autoIncMultiple", vars: { name: e.name, n: autos.length }, entityId: e.id, where: e.name });
+
     const seen = new Map<string, number>();
     for (const c of e.columns) seen.set(c.name.toLowerCase(), (seen.get(c.name.toLowerCase()) ?? 0) + 1);
     for (const [n, k] of seen)
