@@ -375,5 +375,9 @@
   "canvas.zoomIn": "Zoom in",
   "canvas.fitView": "Fit to screen",
   "menu.exportSqlAs": "Export SQL ({db})",
-  "sqlPreview.dialect": "Target database"
+  "sqlPreview.dialect": "Target database",
+  "column.defaultValue": "Default value",
+  "column.defaultPlaceholder": "e.g. 0, Y, CURRENT_TIMESTAMP, now()",
+  "column.defaultHint": "Text is quoted for you. Numbers, NULL, TRUE/FALSE, CURRENT_TIMESTAMP, function calls and values written as '…' or (…) are kept as typed.",
+  "lint.badDefault": "Default {value} of '{name}' does not fit type {type}"
 }

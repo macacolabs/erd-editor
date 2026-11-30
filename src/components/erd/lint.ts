@@ -23,6 +23,19 @@ export interface Problem {
 
 const findSubtype = (e: Entity, id: string) => (e.subtypeGroups ?? []).some((g) => g.subtypes.some((x) => x.id === id));
 
+const NUMERIC = new Set(["INT", "BIGINT", "SMALLINT", "TINYINT", "DECIMAL", "FLOAT"]);
+/** A typed default that clearly cannot fit the type: words for numbers, anything but 0/1/TRUE/FALSE for booleans.
+ *  Keywords, function calls and quoted/parenthesized values are left to the database. */
+function badDefault(type: string, raw: string | undefined): boolean {
+  const v = (raw ?? "").trim();
+  if (!v || /^(NULL|TRUE|FALSE|CURRENT_\w+|LOCAL\w+)$/i.test(v) || /^[A-Za-z_][\w.]*\s*\([\s\S]*\)$/.test(v)) return false;
+  if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith("(") && v.endsWith(")"))) return false;
+  const num = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(v);
+  if (NUMERIC.has(type)) return !num;
+  if (type === "BOOLEAN") return !/^[01]$/.test(v);
+  return false;
+}
+
 const ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
 const hasSpace = (s: string) => /\s/.test(s);
 
@@ -61,6 +74,8 @@ export function lintDoc(doc: Pick<Doc, "entities" | "relationships">): Problem[]
       const where = `${owner}.${c.name || "?"}`;
       if (!c.name.trim()) push({ severity: "error", code: "lint.emptyColumnName", vars: {}, entityId: e.id, where });
       if (!c.type) push({ severity: "error", code: "lint.noType", vars: { name: c.name }, entityId: e.id, where });
+      else if (badDefault(c.type, c.defaultValue))
+        push({ severity: "warning", code: "lint.badDefault", vars: { name: c.name, value: (c.defaultValue ?? "").trim(), type: c.type }, entityId: e.id, where });
       if (c.isFK) {
         const ref = c.refEntityId ? byId.get(c.refEntityId) : undefined;
         const refCol = ref?.columns.find((x) => x.id === c.refColumnId);

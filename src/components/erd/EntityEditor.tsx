@@ -298,6 +298,17 @@ export function ColumnRow({ col, onUpdate, onDelete, dragging, dragOver, onDragS
               <span className="font-mono text-[11px] text-on-surface-variant">UNIQUE</span>
             </label>
           </div>
+          <label className="flex items-center gap-2 w-full" title={t("column.defaultHint")}>
+            <span className="shrink-0 font-mono text-[11px] text-on-surface-variant">DEFAULT</span>
+            <input
+              className="flex-1 min-w-0 bg-input-bg border border-outline-variant rounded px-2 py-1.5 text-on-surface font-mono text-xs focus:outline-none focus:border-primary"
+              value={col.defaultValue ?? ""}
+              placeholder={t("column.defaultPlaceholder")}
+              aria-label={t("column.defaultValue")}
+              onChange={(e) => onUpdate({ defaultValue: e.target.value })}
+              data-testid="column-default"
+            />
+          </label>
         </div>
       )}
     </div>

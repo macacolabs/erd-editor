@@ -73,6 +73,47 @@ const postgresql: Dialect = {
 
 const DIALECTS: Record<SqlDialect, Dialect> = { mysql, postgresql };
 
+/** MySQL only accepts literal defaults on these as parenthesized expressions (8.0.13+). */
+const MYSQL_EXPR_ONLY = new Set(["TEXT", "JSON", "BLOB"]);
+const KEYWORD = /^(NULL|TRUE|FALSE|CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME|LOCALTIME|LOCALTIMESTAMP)$/i;
+const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+const CALL = /^[A-Za-z_][\w.]*\s*\([\s\S]*\)$/;
+/** MySQL takes these time functions without parentheses around the expression. */
+const MYSQL_PLAIN_TIME = /^(CURRENT_TIMESTAMP|NOW|LOCALTIME|LOCALTIMESTAMP)(\(\s*\d*\s*\))?$/i;
+
+/** How a typed default value is classified before it is written out. */
+export type DefaultKind = "none" | "number" | "keyword" | "expression" | "quoted" | "text";
+
+export function classifyDefault(raw: string | undefined): DefaultKind {
+  const v = (raw ?? "").trim();
+  if (!v) return "none";
+  if (NUMBER.test(v)) return "number";
+  if (KEYWORD.test(v)) return "keyword";
+  if ((v.startsWith("'") && v.endsWith("'") && v.length >= 2) || (v.startsWith("(") && v.endsWith(")"))) return "quoted";
+  if (CALL.test(v)) return "expression";
+  return "text";
+}
+
+/**
+ * `DEFAULT …` clause for a column, or null.
+ * Plain text becomes a string literal; numbers, NULL/TRUE/FALSE, CURRENT_TIMESTAMP-style keywords,
+ * function calls (`now()`, `gen_random_uuid()`), already-quoted '…' and parenthesized (…) are kept as written.
+ */
+export function defaultClause(c: Column, dialect: SqlDialect): string | null {
+  if (c.autoIncrement && INTEGER_TYPES.has(c.type)) return null;
+  const v = (c.defaultValue ?? "").trim();
+  const kind = classifyDefault(v);
+  if (kind === "none") return null;
+  const d = DIALECTS[dialect];
+  let expr = kind === "text" ? d.str(v) : v;
+  if (dialect === "mysql") {
+    const isCall = kind === "expression" && !MYSQL_PLAIN_TIME.test(v);
+    const needsParens = isCall || (MYSQL_EXPR_ONLY.has(c.type) && kind !== "keyword");
+    if (needsParens && !(expr.startsWith("(") && expr.endsWith(")"))) expr = `(${expr})`;
+  }
+  return `DEFAULT ${expr}`;
+}
+
 /** Topologically order entities so referenced tables come first (cycles keep their input order). */
 function orderByDependency(entities: Entity[]): Entity[] {
   const ids = new Set(entities.map((e) => e.id));
@@ -156,6 +197,8 @@ export function buildSql(entities: Entity[], dialect: SqlDialect, header: string
     const ai = d.autoIncrement(c);
     if (ai && dialect === "postgresql") parts.push(ai);
     parts.push(c.isNN || c.isPK ? "NOT NULL" : "NULL");
+    const def = defaultClause(c, dialect);
+    if (def) parts.push(def);
     if (ai && dialect === "mysql") parts.push(ai);
     if (c.isUnique && !c.isPK) parts.push("UNIQUE");
     if (dialect === "mysql" && c.logicalName?.trim()) parts.push(`COMMENT ${d.str(c.logicalName.trim())}`);
