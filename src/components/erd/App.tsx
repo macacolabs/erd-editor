@@ -24,6 +24,7 @@ import { PropertiesPanel } from "./workbench/PropertiesPanel";
 import { StatusBar } from "./workbench/StatusBar";
 import { BottomPanel } from "./workbench/BottomPanel";
 import { CommandPalette } from "./workbench/CommandPalette";
+import { ConflictToast } from "./workbench/ConflictToast";
 import { useWorkbenchStore } from "./workbench";
 import { AuthModal } from "./AuthModal";
 import { McpModal } from "./McpModal";
@@ -203,7 +204,10 @@ export function App() {
         {sideOpen && <SideBar />}
         <div className="flex-1 min-w-0 flex flex-col">
           <EditorHeader />
-          <Canvas />
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            <Canvas />
+            <ConflictToast />
+          </div>
           {panelOpen && <BottomPanel />}
         </div>
         {propertiesOpen && <PropertiesPanel />}

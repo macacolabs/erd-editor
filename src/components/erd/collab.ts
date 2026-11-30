@@ -7,6 +7,7 @@ import { create } from "zustand";
 import { deserialize } from "./doc";
 import { docKey, shareStructure } from "./sync";
 import { SyncEngine, type PendingOp } from "./sync-engine";
+import { fieldChanges, overwrites, type FieldChange, type RecentEdit } from "./conflicts";
 import { setOpEmitter, useErdStore } from "./store";
 import type { CollabRole } from "./api";
 import type { DiagramFile, Doc } from "./types";
@@ -133,6 +134,17 @@ export function canEditRole(role: CollabRole | null | undefined): boolean {
 const VERIFY_DELAY_MS = 800;
 
 let socket: CollabSocket | null = null;
+
+// Development hot reload evaluates this module again; close the connection the previous copy left open so it
+// does not linger as a second participant.
+const HOT_KEY = "__erdCollabSocket";
+const hotHolder = globalThis as unknown as Record<string, CollabSocket | null | undefined>;
+hotHolder[HOT_KEY]?.close();
+hotHolder[HOT_KEY] = null;
+function trackSocket(s: CollabSocket | null) {
+  socket = s;
+  hotHolder[HOT_KEY] = s;
+}
 let engine: SyncEngine | null = null;
 /** at least one `init` for the current diagram (later ones are reconnects) */
 let joinedOnce = false;
@@ -141,6 +153,8 @@ let applying = false;
 /** the server refused access: stop reconnecting */
 let fatal = false;
 let verifyTimer: ReturnType<typeof setTimeout> | null = null;
+/** values this user set recently, by field key (for overwrite notices) */
+const recentEdits = new Map<string, RecentEdit>();
 let unsubscribeFocus: (() => void) | null = null;
 let lastFocus: string | null | undefined;
 
@@ -231,6 +245,17 @@ export interface CollabNotice {
   at: number;
 }
 
+/** Someone else just overwrote a value this user had set. */
+export interface CollabConflict {
+  by: string;
+  change: FieldChange;
+  /** the value this user had set */
+  mine: unknown;
+  /** how many fields that op overwrote */
+  count: number;
+  at: number;
+}
+
 interface CollabState {
   status: CollabStatus;
   diagramId: number | null;
@@ -242,6 +267,10 @@ interface CollabState {
   /** server document version this client is in sync with */
   version: number;
   notice: CollabNotice | null;
+  conflict: CollabConflict | null;
+  /** Put this user's value back (a normal edit, so it is undoable and synced). */
+  keepMine: () => void;
+  dismissConflict: () => void;
   connect: (diagramId: number, share?: string) => void;
   disconnect: () => void;
   emitOp: (op: string, args: readonly unknown[]) => void;
@@ -328,11 +357,19 @@ export const useCollabStore = create<CollabState>((set, get) => {
         scheduleVerify();
         break;
       }
-      case "op":
-        e.remoteOp(f.op, Array.isArray(f.args) ? f.args : [], f.version);
+      case "op": {
+        const args = Array.isArray(f.args) ? f.args : [];
+        const lost = overwrites(recentEdits, e.pending, f.op, args, Date.now());
+        if (lost.length) {
+          const who = get().participants.find((p) => p.clientId === f.from)?.username ?? "";
+          set({ conflict: { by: who, change: lost[0].change, mine: lost[0].mine, count: lost.length, at: Date.now() } });
+          for (const l of lost) recentEdits.delete(l.change.key);
+        }
+        e.remoteOp(f.op, args, f.version);
         syncCount();
         if (e.pending.length === 0) scheduleVerify();
         break;
+      }
       case "ack":
         e.ack(f.opId, f.version, !!f.dup);
         syncCount();
@@ -367,6 +404,30 @@ export const useCollabStore = create<CollabState>((set, get) => {
     pendingCount: 0,
     version: 0,
     notice: null,
+    conflict: null,
+    keepMine: () => {
+      const c = get().conflict;
+      set({ conflict: null });
+      if (!c) return;
+      const st = useErdStore.getState();
+      const [a, b, x] = c.change.target;
+      const patch = { [c.change.field]: c.mine };
+      switch (c.change.op) {
+        case "updateEntity":
+          return st.updateEntity(a, patch);
+        case "updateColumn":
+          return st.updateColumn(a, b, patch);
+        case "updateMemo":
+          return st.updateMemo(a, patch);
+        case "updateSubtypeGroup":
+          return st.updateSubtypeGroup(a, b, patch);
+        case "updateSubtype":
+          return st.updateSubtype(a, b, patch);
+        case "updateSubtypeColumn":
+          return st.updateSubtypeColumn(a, b, x, patch);
+      }
+    },
+    dismissConflict: () => set({ conflict: null }),
     connect: (diagramId, share) => {
       const s = get();
       if (socket && s.diagramId === diagramId && (s.status === "live" || s.status === "connecting")) return;
@@ -376,7 +437,8 @@ export const useCollabStore = create<CollabState>((set, get) => {
       const eng = makeEngine();
       eng.pending = loadPending(diagramId).ops;
       engine = eng;
-      set({ status: "connecting", diagramId, participants: [], role: null, you: null, notice: null });
+      recentEdits.clear();
+      set({ status: "connecting", diagramId, participants: [], role: null, you: null, notice: null, conflict: null });
       syncCount();
       // edits made while connecting are queued and rebased onto the server document on `init`
       setOpEmitter((op, args) => get().emitOp(op, args));
@@ -393,7 +455,7 @@ export const useCollabStore = create<CollabState>((set, get) => {
           stopFocus();
           stopTimers();
           if (closed) {
-            socket = null;
+            trackSocket(null);
             setOpEmitter(null);
             // access ended (revoked link, signed out): keep the document visible but stop local edits
             useErdStore.getState().setReadOnly(fatal);
@@ -401,7 +463,7 @@ export const useCollabStore = create<CollabState>((set, get) => {
           } else set({ status: "connecting", participants: [] });
         },
       });
-      socket = sock;
+      trackSocket(sock);
       sock.connect();
     },
     disconnect: () => {
@@ -413,15 +475,18 @@ export const useCollabStore = create<CollabState>((set, get) => {
       joinedOnce = false;
       fatal = false;
       const sock = socket;
-      socket = null;
+      trackSocket(null);
       sock?.close();
       useErdStore.getState().setReadOnly(false);
-      set({ status: "idle", diagramId: null, role: null, you: null, participants: [], pendingCount: 0, version: 0 });
+      recentEdits.clear();
+      set({ status: "idle", diagramId: null, role: null, you: null, participants: [], pendingCount: 0, version: 0, conflict: null });
     },
     emitOp: (op, args) => {
       const role = get().role;
       if (!engine || (role !== null && !canEditRole(role))) return;
       engine.emit(op, args);
+      const now = Date.now();
+      for (const c of fieldChanges(op, args)) recentEdits.set(c.key, { value: c.value, at: now });
     },
     isLive: () => get().status === "live" && !!engine?.live,
     isAttached: (diagramId) => diagramId !== null && get().diagramId === diagramId && socket !== null && !fatal,
