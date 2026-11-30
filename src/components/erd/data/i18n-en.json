@@ -423,5 +423,9 @@
   "share.expiryNever": "Until revoked",
   "share.expiryDays": "{n} day(s)",
   "share.expiresAt": "until {date}",
-  "collab.accessEnded": "You no longer have access to this diagram: the share link was revoked or your sign-in ended."
+  "collab.accessEnded": "You no longer have access to this diagram: the share link was revoked or your sign-in ended.",
+  "file.unsupportedVersion": "This file version ({version}) cannot be read by this app. Update the app and open it again.",
+  "file.invalidContent": "The file was not opened because its content is invalid. ({detail})",
+  "error.invalidDocument": "The diagram was not saved because its content is invalid.",
+  "error.unsupportedVersion": "Unsupported file version."
 }

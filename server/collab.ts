@@ -11,7 +11,7 @@ import { canEdit, diagramRole, type Role } from "./access.ts";
 import { fromFile, isDiagramFile, toFile, type EditorDoc } from "./doc-format.ts";
 import { applyOp } from "../src/components/erd/ops.ts";
 import { diffDocs } from "../src/components/erd/sync.ts";
-import { validateOp } from "../src/components/erd/validate.ts";
+import { validateDoc, validateOp } from "../src/components/erd/validate.ts";
 import type { Doc } from "../src/components/erd/types.ts";
 
 interface Client {
@@ -40,6 +40,8 @@ interface Room {
   queue: Promise<unknown>;
   /** opId → version, for cheap duplicate detection of recent ops */
   recent: Map<string, number>;
+  /** the current document passes validateDoc (ops may not break a valid document) */
+  valid: boolean | null;
 }
 
 export interface CollabOptions {
@@ -145,7 +147,7 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       recent.set(o.op_id, version);
     }
     if (ops.length) log(`collab: diagram ${id} recovered ${ops.length} op(s) after the saved snapshot`);
-    const room: Room = { id, clients: new Set(), doc, version, savedVersion: saved, saveTimer: null, queue: Promise.resolve(), recent };
+    const room: Room = { id, clients: new Set(), doc, version, savedVersion: saved, saveTimer: null, queue: Promise.resolve(), recent, valid: null };
     open.set(id, room);
     return room;
   }
@@ -218,6 +220,11 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
     } catch (e) {
       return { kind: "nack", code: "invalid", reason: (e as Error).message };
     }
+    // integrity of the result (duplicate ids, dangling references, bad values); a document that was already
+    // invalid before (old data) is not held against later ops
+    room.valid ??= validateDoc(room.doc) === null;
+    const broken = validateDoc(next);
+    if (broken && room.valid) return { kind: "nack", code: "invalid", reason: broken };
     const version = room.version + 1;
     try {
       const rows = await db.query<{ version: string }>(
@@ -237,6 +244,7 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       return { kind: "nack", code: "server_error" };
     }
     room.doc = next;
+    room.valid = broken === null;
     room.version = version;
     room.recent.set(opId, version);
     if (room.recent.size > RECENT) room.recent.delete(room.recent.keys().next().value as string);

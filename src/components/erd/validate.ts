@@ -192,10 +192,20 @@ export function validateDoc(doc: unknown): string | null {
       }
     }
   }
+  const subtypeIn = (eid: string, sid: string) =>
+    (entityIds.get(eid)?.subtypeGroups ?? []).some((g) => g.subtypes.some((s) => s.id === sid));
   for (const [i, r] of d.relationships.entries()) {
     const u = unique(r.id, `relationships[${i}]`);
     if (u) return u;
     if (!entityIds.has(r.sourceId) || !entityIds.has(r.targetId)) return fail(`relationships[${i}]`, "unknown entity");
+    if (r.sourceSubtypeId && !subtypeIn(r.sourceId, r.sourceSubtypeId)) return fail(`relationships[${i}]`, "unknown source subtype");
+    if (r.targetSubtypeId && !subtypeIn(r.targetId, r.targetSubtypeId)) return fail(`relationships[${i}]`, "unknown target subtype");
+  }
+  // FK columns must point at an existing entity (a missing parent column is reported by the Problems panel instead)
+  for (const [i, e] of d.entities.entries()) {
+    const cols = [...e.columns, ...(e.subtypeGroups ?? []).flatMap((g) => g.subtypes.flatMap((s) => s.columns))];
+    for (const c of cols)
+      if (c.isFK && c.refEntityId && !entityIds.has(c.refEntityId)) return fail(`entities[${i}].columns.${c.name}`, "FK to unknown entity");
   }
   for (const [i, m] of d.memos.entries()) {
     const u = unique(m.id, `memos[${i}]`);

@@ -206,10 +206,18 @@ const v5 = (await srv.collab.current(id)).version;
 B.edit("updateColumn", ["o", "nope", { name: "x" }]);
 B.edit("addEntity", [{ id: "u" }]); // id taken
 B.edit("updateEntity", ["o", { name: 42 }]);
-await until(() => B.notices.length >= 3, "three refusals");
-assert.deepEqual(B.notices.slice(-3), ["conflict", "conflict", "invalid"]);
+// well-formed, but would leave a relationship pointing at an entity that does not exist
+B.edit("patch", [[{ k: "r", id: "rx", from: null, to: { id: "rx", sourceId: "u", targetId: "ghost", type: "ONE_TO_MANY_NON_IDENTIFYING" } }], null]);
+await until(() => B.notices.length >= 4, "four refusals");
+assert.deepEqual(B.notices.slice(-4), ["conflict", "conflict", "invalid", "invalid"]);
 assert.equal((await srv.collab.current(id)).version, v5, "nothing stored");
 assert.equal(key(B.shown), key(await serverDoc()), "B rolled back its refused edits");
+
+const badDoc = await call(alice, "POST", "/api/diagrams", { name: "bad", data: { ...file, entities: [...file.entities, file.entities[0]] } });
+assert.equal(badDoc.status, 400);
+assert.equal(badDoc.body.error, "invalid_document");
+assert.match(badDoc.body.detail, /duplicate id/);
+assert.equal((await call(alice, "POST", "/api/diagrams", { name: "future", data: { ...file, version: "7.0" } })).body.error, "unsupported_version");
 
 // ---- 6. stale full-document saves are refused, current ones go through the op log ----
 const live = await call(alice, "GET", `/api/diagrams/${id}`);

@@ -23,8 +23,8 @@ import { clientIp, createLimiter } from "./rate-limit.ts";
 const loginByUser = createLimiter(10, 15 * 60_000);
 const loginByIp = createLimiter(30, 15 * 60_000);
 const registerByIp = createLimiter(10, 60 * 60_000);
-import { fromFile, isDiagramFile, toFile } from "./doc-format.ts";
-import { validateDoc } from "../src/components/erd/validate.ts";
+import { fromFile, isDiagramFile, toFile, type EditorDoc } from "./doc-format.ts";
+import { checkDiagramFile } from "../src/components/erd/file-format.ts";
 
 const MAX_BODY = 8 * 1024 * 1024;
 const USERNAME = /^[A-Za-z0-9_.-]{3,32}$/;
@@ -32,10 +32,13 @@ const USERNAME = /^[A-Za-z0-9_.-]{3,32}$/;
 class HttpError extends Error {
   status: number;
   retryAfter?: number;
-  constructor(status: number, code: string, retryAfter?: number) {
+  /** what exactly was wrong (validation), sent as `detail` */
+  detail?: string;
+  constructor(status: number, code: string, extra?: number | string) {
     super(code);
     this.status = status;
-    this.retryAfter = retryAfter;
+    if (typeof extra === "number") this.retryAfter = extra;
+    else this.detail = extra;
   }
 }
 
@@ -195,10 +198,12 @@ const routes: [string, RegExp, Handler][] = [
       const user = await c.user();
       const b = await c.body();
       const name = str(b.name);
-      if (!name || !isDiagramFile(b.data) || validateDoc(fromFile(b.data))) throw new HttpError(400, "invalid_input");
+      if (!name) throw new HttpError(400, "invalid_input");
+      const checked = checkDiagramFile(b.data);
+      if (!checked.ok) throw new HttpError(400, checked.code === "unsupported_version" ? "unsupported_version" : "invalid_document", checked.detail);
       const [row] = await c.db.query(
         `INSERT INTO diagrams (owner_id, name, data) VALUES ($1, $2, $3) RETURNING ${DIAGRAM_META}`,
-        [user.id, name, JSON.stringify(b.data)],
+        [user.id, name, JSON.stringify(checked.file)],
       );
       return row;
     },
@@ -219,14 +224,15 @@ const routes: [string, RegExp, Handler][] = [
     async (c) => {
       const { id, user } = await ownDiagram(c, c.params[0]);
       const b = await c.body();
-      if (!isDiagramFile(b.data) || validateDoc(fromFile(b.data))) throw new HttpError(400, "invalid_input");
+      const checked = checkDiagramFile(b.data);
+      if (!checked.ok) throw new HttpError(400, checked.code === "unsupported_version" ? "unsupported_version" : "invalid_document", checked.detail);
       const name = b.name === undefined ? null : str(b.name);
       if (b.name !== undefined && !name) throw new HttpError(400, "invalid_input");
       const baseVersion = b.baseVersion === undefined ? undefined : Number(b.baseVersion);
       if (baseVersion !== undefined && !Number.isSafeInteger(baseVersion)) throw new HttpError(400, "invalid_input");
       let version: number;
       try {
-        version = await c.collab.commitDoc(id, fromFile(b.data), { baseVersion, userId: user.id });
+        version = await c.collab.commitDoc(id, checked.doc as unknown as EditorDoc, { baseVersion, userId: user.id });
       } catch (e) {
         if (e instanceof VersionConflict) throw new HttpError(409, "version_conflict");
         throw e;
@@ -495,7 +501,7 @@ export function createApi(db: Db, collab: Collab, log: (msg: string) => void = (
     } catch (e) {
       if (e instanceof HttpError) {
         if (e.retryAfter) res.setHeader("Retry-After", String(e.retryAfter));
-        json(res, e.status, { error: e.message });
+        json(res, e.status, e.detail ? { error: e.message, detail: e.detail } : { error: e.message });
       }
       else {
         log(`api: ${req.method} ${url.pathname} failed: ${(e as Error).stack ?? e}`);

@@ -60,6 +60,12 @@ One Node process serves Next.js,
 | `POST /api/trash/:id/restore` | – | diagram meta | 401, 404 |
 | `DELETE /api/trash/:id` | – | `{ok: true}` — permanent | 401, 404 |
 
+Documents sent to `POST` / `PUT` and files opened in the editor are checked by `checkDiagramFile`
+(`src/components/erd/file-format.ts`): supported file version, structure and types of every record, unique ids,
+relationships / subtypes / FK columns that point at existing records. Failures: 400 `unsupported_version` or
+`invalid_document` with a `detail` such as `entities[2].columns[0].isPK: boolean`. Collaboration ops are checked
+the same way, and an op whose result would break a valid document is refused (`nack invalid`).
+
 `id` values are integers. `data` is the diagram file object (`DiagramFile`, `version: "1.0"`, including the optional
 fields `subtypeGroups`, `sourceSubtypeId`, `targetSubtypeId`, `exclusiveArcId`). Timestamps are ISO strings.
 

@@ -2,6 +2,7 @@
 // Diagram JSON download / upload helpers.
 import { getT } from "./i18n";
 import { serialize } from "./doc";
+import { checkDiagramFile } from "./file-format";
 import type { DiagramFile, Entity, Memo, NodePositions, Relationship } from "./types";
 
 /** Download the current diagram as a JSON file. */
@@ -27,14 +28,21 @@ export function readDiagramFile(file: File): Promise<DiagramFile> {
     const reader = new FileReader();
     reader.onload = (ev) => {
       try {
-        const parsed = JSON.parse(String(ev.target?.result ?? "")) as Partial<DiagramFile>;
-        if (!parsed.version || !parsed.entities || !parsed.relationships) {
-          reject(new Error(getT()("file.invalidErd")));
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(String(ev.target?.result ?? ""));
+        } catch {
+          reject(new Error(getT()("file.jsonParseError")));
           return;
         }
-        resolve(parsed as DiagramFile);
+        // structure, ids, references and the file version are checked before anything is loaded
+        const r = checkDiagramFile(parsed);
+        if (r.ok) resolve(r.file);
+        else if (r.code === "unsupported_version") reject(new Error(getT()("file.unsupportedVersion", { version: r.detail })));
+        else if (r.code === "not_a_diagram") reject(new Error(getT()("file.invalidErd")));
+        else reject(new Error(getT()("file.invalidContent", { detail: r.detail })));
       } catch {
-        reject(new Error(getT()("file.jsonParseError")));
+        reject(new Error(getT()("file.invalidErd")));
       }
     };
     reader.onerror = () => reject(new Error(getT()("file.readError")));

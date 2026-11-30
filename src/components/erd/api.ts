@@ -138,6 +138,8 @@ const ERROR_KEYS: Record<string, string> = {
   invalid_or_revoked_share: "error.invalidShare",
   invalid_token: "error.invalidToken",
   version_conflict: "diagram.versionConflict",
+  invalid_document: "error.invalidDocument",
+  unsupported_version: "error.unsupportedVersion",
   too_many_attempts: "error.tooManyAttempts",
   Unauthorized: "error.unauthorized",
   unauthorized: "error.unauthorized", // the local server's 401 code
