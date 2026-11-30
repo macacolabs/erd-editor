@@ -77,12 +77,32 @@ export interface Collab {
   current(id: number): Promise<{ doc: EditorDoc; version: number } | null>;
   /** diagram deleted: drop everyone */
   closeRoom(id: number, reason?: string): void;
-  /** drop connections that no longer pass `keep` (revoked share, ended session) */
+  /** re-check every connection's session and access; drops the ones that lost it. Returns how many. */
+  revalidate(): Promise<number>;
+  /** drop connections that match (revoked share, ended session) */
   dropClients(match: (c: { diagramId: number; userId: number; shareId: number | null; sessionHash: string | null }) => boolean, reason: string): number;
   shutdown(): Promise<void>;
 }
 
 const emptyDoc = (): Doc => ({ entities: [], relationships: [], nodePositions: {}, memos: [] });
+
+/**
+ * Browsers always send Origin on WebSocket upgrades; refuse other sites (cross-site WebSocket hijacking with the
+ * session cookie). Allowed: same host as the request, or one of ALLOWED_ORIGINS (comma separated).
+ * Requests without Origin (non-browser clients) still need a valid session cookie.
+ */
+function originAllowed(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const extra = (process.env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (extra.includes(origin)) return true;
+  try {
+    const host = req.headers["x-forwarded-host"] ?? req.headers.host;
+    return new URL(origin).host === (Array.isArray(host) ? host[0] : host);
+  } catch {
+    return false;
+  }
+}
 
 export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts: CollabOptions = {}): Collab {
   const saveDelay = opts.saveDelayMs ?? 1000;
@@ -247,6 +267,7 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
   async function onOp(room: Room, client: Client, m: { opId?: unknown; op?: unknown; args?: unknown }) {
     const opId = typeof m.opId === "string" && OP_ID.test(m.opId) ? m.opId : null;
     if (!opId) return send(client, { type: "nack", opId: m.opId ?? null, code: "invalid", reason: "opId" });
+    if (!room.clients.has(client)) return; // dropped (access revoked) while this frame was queued
     if (!client.joined) return send(client, { type: "nack", opId, code: "not_ready" });
     if (!canEdit(client.role)) return send(client, { type: "nack", opId, code: "forbidden" });
     const args = Array.isArray(m.args) ? m.args : [];
@@ -340,6 +361,12 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       const url = new URL(req.url ?? "/", "http://localhost");
       const m = PATH.exec(url.pathname);
       if (!m) return false;
+      if (!originAllowed(req)) {
+        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        log(`collab: refused WebSocket from origin ${req.headers.origin}`);
+        return true;
+      }
       const id = Number(m[1]);
       const share = url.searchParams.get("share");
       wss.handleUpgrade(req, socket, head, (ws) => {
@@ -383,6 +410,41 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       if (!room) return;
       for (const c of [...room.clients]) kick(room, c, "forbidden", reason, 4404);
       dropRoom(room);
+    },
+    async revalidate() {
+      let n = 0;
+      for (const room of [...open.values()])
+        for (const c of [...room.clients]) {
+          let ok = false;
+          try {
+            const s = c.sessionHash
+              ? await db.query(`SELECT 1 FROM sessions WHERE token_hash = $1 AND expires_at > now()`, [c.sessionHash])
+              : [];
+            if (s.length) {
+              if (c.shareId === null) {
+                const own = await db.query(`SELECT 1 FROM diagrams WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL`, [room.id, c.user.id]);
+                ok = own.length > 0;
+              } else {
+                const sh = await db.query(
+                  `SELECT 1 FROM diagram_shares s JOIN diagrams d ON d.id = s.diagram_id
+                   WHERE s.id = $1 AND s.diagram_id = $2 AND s.role = $3 AND s.revoked_at IS NULL
+                     AND (s.expires_at IS NULL OR s.expires_at > now()) AND d.deleted_at IS NULL`,
+                  [c.shareId, room.id, c.role],
+                );
+                ok = sh.length > 0;
+              }
+            }
+          } catch {
+            ok = true; // database hiccup: try again next round rather than kicking everyone
+          }
+          if (!ok && room.clients.has(c)) {
+            kick(room, c, "forbidden", "access ended", 4403);
+            broadcast(room, { type: "presence", participants: participants(room) });
+            n++;
+          }
+        }
+      if (n) log(`collab: revalidate dropped ${n} connection(s)`);
+      return n;
     },
     dropClients(match, reason) {
       let n = 0;

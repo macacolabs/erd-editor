@@ -35,23 +35,30 @@ One Node process serves Next.js,
 
 | Method & path | Body | 2xx response | Errors |
 |---|---|---|---|
-| `POST /api/auth/register` | `{username, password}` | `{id, username}` + cookie | 400 `invalid_input` (username 3–32 of `[A-Za-z0-9_.-]`, password ≥ 8), 409 `username_taken` |
-| `POST /api/auth/login` | `{username, password}` | `{id, username}` + cookie | 401 `invalid_credentials` |
-| `POST /api/auth/logout` | – | `{ok: true}` (cookie cleared) | |
+| `POST /api/auth/register` | `{username, password}` | `{id, username}` + cookie | 400 `invalid_input` (username 3–32 of `[A-Za-z0-9_.-]`, password ≥ 8), 409 `username_taken`, 429 `too_many_attempts` (10 per hour per IP) |
+| `POST /api/auth/login` | `{username, password}` | `{id, username}` + cookie | 401 `invalid_credentials`, 429 `too_many_attempts` (10 failures / 15 min per account, 30 per IP; `Retry-After`) |
+| `POST /api/auth/logout` | – | `{ok: true}` (cookie cleared); open WebSockets of that session are closed | |
 | `GET /api/auth/me` | – | `{id, username}` | 401 `unauthorized` |
 | `GET /api/diagrams` | – | `[{id, name, created_at, updated_at}]` own, newest first | 401 |
-| `GET /api/diagrams/:id` | – | `{id, name, data, created_at, updated_at}` (owner only) | 401, 404 `not_found` |
+| `GET /api/diagrams/:id` | – | `{id, name, data, version, created_at, updated_at}` live document (owner only) | 401, 404 `not_found` |
 | `POST /api/diagrams` | `{name, data}` | `{id, name, created_at, updated_at}` | 400, 401 |
-| `PUT /api/diagrams/:id` | `{data, name?}` | `{id, name, updated_at}` | 401, 404 |
+| `PUT /api/diagrams/:id` | `{data, name?, baseVersion?}` | `{id, name, updated_at, version}` | 400 (invalid document), 401, 404, 409 `version_conflict` |
 | `PATCH /api/diagrams/:id` | `{name}` | `{id, name, updated_at}` | 401, 404 |
-| `DELETE /api/diagrams/:id` | – | `{ok: true}` | 401, 404 |
-| `GET /api/diagrams/:id/shares` | – | `[{id, token, label, role, created_at, last_used_at}]` active only | 401, 404 |
-| `POST /api/diagrams/:id/shares` | `{role: "viewer"\|"editor", label?}` | `{id, token, label, role, created_at, last_used_at}` | 400, 401, 404 |
-| `DELETE /api/diagrams/:id/shares/:shareId` | – | `{ok: true}` | 401, 404 |
+| `DELETE /api/diagrams/:id` | – | `{ok: true}`; moves it to the trash, closes its room | 401, 404 |
+| `GET /api/diagrams/:id/shares` | – | `[{id, token, label, role, created_at, last_used_at, expires_at}]` active (not revoked, not expired) | 401, 404 |
+| `POST /api/diagrams/:id/shares` | `{role: "viewer"\|"editor", label?, expiresInDays?: 1..365}` | the new link | 400, 401, 404 |
+| `DELETE /api/diagrams/:id/shares/:shareId` | – | `{ok: true}`; connections opened with that link are closed at once | 401, 404 |
 | `GET /api/shared/:token` | – | `{id, name, role, data}`; marks `last_used_at` | 401 `unauthorized` (login required), 403 `invalid_or_revoked_share` |
 | `GET /api/mcp-tokens` | – | `[{id, label, created_at, last_used_at}]` | 401 |
 | `POST /api/mcp-tokens` | `{label?}` | `{id, label, token, created_at, last_used_at}` — raw token shown once | 401 |
 | `DELETE /api/mcp-tokens/:id` | – | `{ok: true}` | 401, 404 |
+| `GET /api/diagrams/:id/versions` | – | `[{id, version, reason, label, created_at, username, entity_count}]` newest first | 401, 404 |
+| `POST /api/diagrams/:id/versions` | `{label?}` | the stored version (`reason: "manual"`) | 401, 404 |
+| `GET /api/diagrams/:id/versions/:vid` | – | version with `data` | 401, 404 |
+| `POST /api/diagrams/:id/versions/:vid/restore` | – | `{version, beforeRestoreId, restoredId}` | 401, 404 |
+| `GET /api/trash` | – | `[{id, name, created_at, updated_at, deleted_at, purge_at}]` | 401 |
+| `POST /api/trash/:id/restore` | – | diagram meta | 401, 404 |
+| `DELETE /api/trash/:id` | – | `{ok: true}` — permanent | 401, 404 |
 
 `id` values are integers. `data` is the diagram file object (`DiagramFile`, `version: "1.0"`, including the optional
 fields `subtypeGroups`, `sourceSubtypeId`, `targetSubtypeId`, `exclusiveArcId`). Timestamps are ISO strings.
@@ -62,6 +69,13 @@ The share link page is `/d/<token>` (`${origin}/d/${token}`).
 
 Authenticated by the `erd_sid` cookie. Role: `owner` if the user owns the diagram, otherwise the role of a valid
 share token (`editor` / `viewer`). No access → server sends `{type:"error", code:"forbidden"}` and closes.
+An upgrade whose `Origin` is not the server's own host (or listed in `ALLOWED_ORIGINS`, comma separated) is refused
+with 403.
+
+Access is enforced for the whole life of a connection: revoking the share link, signing out, trashing the diagram
+close the affected sockets immediately (`error forbidden`, close 4403/4404), and every 30 s the server re-checks
+each connection's session expiry and share link (revoked / expired). Frames still queued from a dropped connection
+are discarded.
 
 All frames are JSON text. The server owns the document: it validates every op, applies it, gives it the next
 document `version`, writes it to the op log (`diagram_ops`) and only then acknowledges and relays it.

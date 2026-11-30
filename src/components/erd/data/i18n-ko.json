@@ -418,5 +418,10 @@
   "trash.purgeMessage": "\"{name}\" 다이어그램을 완전히 지울까요?\n버전 기록과 공유 링크도 함께 사라지며 되돌릴 수 없습니다.",
   "trash.deletedAt": "{when} 삭제",
   "trash.purgeAt": "{when} 자동 삭제",
-  "error.tooManyAttempts": "시도가 너무 많습니다. 잠시 뒤에 다시 해 주세요."
+  "error.tooManyAttempts": "시도가 너무 많습니다. 잠시 뒤에 다시 해 주세요.",
+  "share.expiry": "유효 기간",
+  "share.expiryNever": "회수할 때까지",
+  "share.expiryDays": "{n}일",
+  "share.expiresAt": "{date}까지",
+  "collab.accessEnded": "이 다이어그램에 접근할 수 없게 되었습니다. 공유 링크가 회수되었거나 로그인이 끝났습니다."
 }

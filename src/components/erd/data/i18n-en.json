@@ -418,5 +418,10 @@
   "trash.purgeMessage": "Delete \"{name}\" for good?\nIts version history and share links go too. This cannot be undone.",
   "trash.deletedAt": "deleted {when}",
   "trash.purgeAt": "removed {when}",
-  "error.tooManyAttempts": "Too many attempts. Please try again in a moment."
+  "error.tooManyAttempts": "Too many attempts. Please try again in a moment.",
+  "share.expiry": "Expires",
+  "share.expiryNever": "Until revoked",
+  "share.expiryDays": "{n} day(s)",
+  "share.expiresAt": "until {date}",
+  "collab.accessEnded": "You no longer have access to this diagram: the share link was revoked or your sign-in ended."
 }

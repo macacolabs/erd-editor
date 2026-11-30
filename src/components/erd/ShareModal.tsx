@@ -22,6 +22,8 @@ export function ShareModal() {
   const [shares, setShares] = useState<ShareLink[]>([]);
   const [issued, setIssued] = useState<ShareLink | null>(null);
   const [label, setLabel] = useState("");
+  /** link lifetime in days; 0 = until revoked */
+  const [days, setDays] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -42,7 +44,7 @@ export function ShareModal() {
     setBusy(true);
     setError("");
     try {
-      setIssued(await api.createShare(currentId, "viewer", label.trim() || undefined));
+      setIssued(await api.createShare(currentId, "viewer", label.trim() || undefined, days || undefined));
       setLabel("");
       setShares(await api.listShares(currentId));
       connect(currentId);
@@ -122,6 +124,23 @@ export function ShareModal() {
                     className="bg-surface border border-outline-variant rounded px-3 py-2 text-sm text-on-surface focus:border-primary outline-none"
                   />
                 </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-bold tracking-[0.05em] uppercase text-on-surface-variant">
+                    {t("share.expiry")}
+                  </span>
+                  <select
+                    value={days}
+                    onChange={(e) => setDays(Number(e.target.value))}
+                    data-testid="share-expiry"
+                    className="bg-surface border border-outline-variant rounded px-2 py-2 text-sm text-on-surface focus:border-primary outline-none"
+                  >
+                    {[0, 1, 7, 30].map((d) => (
+                      <option key={d} value={d}>
+                        {d === 0 ? t("share.expiryNever") : t("share.expiryDays", { n: d })}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button
                   data-testid="share-create"
                   disabled={busy}
@@ -178,6 +197,11 @@ export function ShareModal() {
                         {t(s.role === "editor" ? "share.roleEditor" : "share.roleViewer")}
                       </span>
                       <span className="flex-1 truncate">{s.label || t("share.unnamed")}</span>
+                      {s.expires_at && (
+                        <span className="text-[10px] text-outline shrink-0">
+                          {t("share.expiresAt", { date: new Date(s.expires_at).toLocaleDateString() })}
+                        </span>
+                      )}
                       <span className="text-[10px] text-outline shrink-0">
                         {t(s.last_used_at ? "share.used" : "share.unused")}
                       </span>

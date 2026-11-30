@@ -395,7 +395,8 @@ export const useCollabStore = create<CollabState>((set, get) => {
           if (closed) {
             socket = null;
             setOpEmitter(null);
-            useErdStore.getState().setReadOnly(false);
+            // access ended (revoked link, signed out): keep the document visible but stop local edits
+            useErdStore.getState().setReadOnly(fatal);
             set({ status: fatal ? "error" : "idle", participants: [] });
           } else set({ status: "connecting", participants: [] });
         },

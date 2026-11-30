@@ -17,6 +17,12 @@ import {
 import { activeShare } from "./access.ts";
 import { VersionConflict, type Collab } from "./collab.ts";
 import { createHistory, type History } from "./history.ts";
+import { clientIp, createLimiter } from "./rate-limit.ts";
+
+// sign-in: 10 failures per 15 min per account and 30 per IP; sign-up: 10 per hour per IP
+const loginByUser = createLimiter(10, 15 * 60_000);
+const loginByIp = createLimiter(30, 15 * 60_000);
+const registerByIp = createLimiter(10, 60 * 60_000);
 import { fromFile, isDiagramFile, toFile } from "./doc-format.ts";
 import { validateDoc } from "../src/components/erd/validate.ts";
 
@@ -25,11 +31,15 @@ const USERNAME = /^[A-Za-z0-9_.-]{3,32}$/;
 
 class HttpError extends Error {
   status: number;
-  constructor(status: number, code: string) {
+  retryAfter?: number;
+  constructor(status: number, code: string, retryAfter?: number) {
     super(code);
     this.status = status;
+    this.retryAfter = retryAfter;
   }
 }
+
+const tooMany = (seconds: number) => new HttpError(429, "too_many_attempts", seconds);
 
 interface Ctx {
   req: IncomingMessage;
@@ -41,6 +51,7 @@ interface Ctx {
   body: () => Promise<Record<string, unknown>>;
   user: () => Promise<User>;
   secure: boolean;
+  ip: string;
 }
 
 type Handler = (c: Ctx) => Promise<unknown>;
@@ -100,13 +111,16 @@ async function login(c: Ctx, user: User) {
 }
 
 const DIAGRAM_META = `id, name, created_at, updated_at`;
-const SHARE_COLS = `id, token, label, role, created_at, last_used_at`;
+const SHARE_COLS = `id, token, label, role, created_at, last_used_at, expires_at`;
+const SHARE_ACTIVE = `revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`;
 
 const routes: [string, RegExp, Handler][] = [
   [
     "POST",
     /^\/api\/auth\/register$/,
     async (c) => {
+      if (!registerByIp.allowed(c.ip)) throw tooMany(registerByIp.retryAfter(c.ip));
+      registerByIp.hit(c.ip);
       const b = await c.body();
       const username = typeof b.username === "string" ? b.username.trim() : "";
       const password = typeof b.password === "string" ? b.password : "";
@@ -127,19 +141,33 @@ const routes: [string, RegExp, Handler][] = [
       const b = await c.body();
       const username = typeof b.username === "string" ? b.username.trim() : "";
       const password = typeof b.password === "string" ? b.password : "";
+      const userKey = username.toLowerCase();
+      if (!loginByUser.allowed(userKey)) throw tooMany(loginByUser.retryAfter(userKey));
+      if (!loginByIp.allowed(c.ip)) throw tooMany(loginByIp.retryAfter(c.ip));
       const [row] = await c.db.query<User & { password_hash: string }>(
         `SELECT id, username, password_hash FROM users WHERE lower(username) = lower($1)`,
         [username],
       );
-      if (!row || !(await verifyPassword(password, row.password_hash))) throw new HttpError(401, "invalid_credentials");
-      return login(c, row);
+      if (!row || !(await verifyPassword(password, row.password_hash))) {
+        loginByUser.hit(userKey);
+        loginByIp.hit(c.ip);
+        throw new HttpError(401, "invalid_credentials");
+      }
+      loginByUser.reset(userKey);
+      return login(c, { id: row.id, username: row.username });
     },
   ],
   [
     "POST",
     /^\/api\/auth\/logout$/,
     async (c) => {
-      await destroySession(c.db, parseCookies(c.req)[SESSION_COOKIE]);
+      const token = parseCookies(c.req)[SESSION_COOKIE];
+      await destroySession(c.db, token);
+      // connections opened with this session lose access right away
+      if (token) {
+        const hash = sha256(token);
+        c.collab.dropClients((x) => x.sessionHash === hash, "signed out");
+      }
       c.res.setHeader("Set-Cookie", sessionCookie(null, c.secure));
       return { ok: true };
     },
@@ -241,7 +269,7 @@ const routes: [string, RegExp, Handler][] = [
     async (c) => {
       const { id } = await ownDiagram(c, c.params[0]);
       return c.db.query(
-        `SELECT ${SHARE_COLS} FROM diagram_shares WHERE diagram_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC`,
+        `SELECT ${SHARE_COLS} FROM diagram_shares WHERE diagram_id = $1 AND ${SHARE_ACTIVE} ORDER BY created_at DESC`,
         [id],
       );
     },
@@ -253,9 +281,14 @@ const routes: [string, RegExp, Handler][] = [
       const { id } = await ownDiagram(c, c.params[0]);
       const b = await c.body();
       if (b.role !== "viewer" && b.role !== "editor") throw new HttpError(400, "invalid_input");
+      // optional lifetime in days (1..365); none = until revoked
+      const days = b.expiresInDays === undefined || b.expiresInDays === null ? null : Number(b.expiresInDays);
+      if (days !== null && (!Number.isInteger(days) || days < 1 || days > 365)) throw new HttpError(400, "invalid_input");
       const [row] = await c.db.query(
-        `INSERT INTO diagram_shares (diagram_id, token, role, label) VALUES ($1, $2, $3, $4) RETURNING ${SHARE_COLS}`,
-        [id, randomToken(18), b.role, optLabel(b.label)],
+        `INSERT INTO diagram_shares (diagram_id, token, role, label, expires_at)
+         VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() + make_interval(days => $5::int) END)
+         RETURNING ${SHARE_COLS}`,
+        [id, randomToken(18), b.role, optLabel(b.label), days],
       );
       return row;
     },
@@ -270,6 +303,9 @@ const routes: [string, RegExp, Handler][] = [
         [intParam(c.params[1]), id],
       );
       if (!rows.length) throw new HttpError(404, "not_found");
+      // people who joined through this link lose access right away
+      const shareId = intParam(c.params[1]);
+      c.collab.dropClients((x) => x.diagramId === id && x.shareId === shareId, "share link revoked");
       return { ok: true };
     },
   ],
@@ -452,11 +488,15 @@ export function createApi(db: Db, collab: Collab, log: (msg: string) => void = (
         return cachedUser;
       },
       secure: req.headers["x-forwarded-proto"] === "https",
+      ip: clientIp(req.headers, req.socket.remoteAddress),
     };
     try {
       json(res, 200, await route[2](ctx));
     } catch (e) {
-      if (e instanceof HttpError) json(res, e.status, { error: e.message });
+      if (e instanceof HttpError) {
+        if (e.retryAfter) res.setHeader("Retry-After", String(e.retryAfter));
+        json(res, e.status, { error: e.message });
+      }
       else {
         log(`api: ${req.method} ${url.pathname} failed: ${(e as Error).stack ?? e}`);
         json(res, 500, { error: "server_error" });

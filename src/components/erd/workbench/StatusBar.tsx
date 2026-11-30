@@ -59,7 +59,7 @@ export function StatusBar() {
       ? null
       : undoAt === latest && lastUndo
         ? t("status.undoSkipped", { n: lastUndo.skipped })
-        : t(notice?.code === "conflict" ? "status.rejectedConflict" : "status.rejected");
+        : t(notice?.code === "conflict" ? "status.rejectedConflict" : notice?.code === "forbidden" ? "collab.accessEnded" : "status.rejected");
   const save = readOnly
     ? t("toolbar.readOnly")
     : pendingCount > 0

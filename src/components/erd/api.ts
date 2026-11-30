@@ -67,6 +67,8 @@ export interface ShareLink {
   role: ShareRole;
   created_at: string;
   last_used_at: string | null;
+  /** null = until revoked */
+  expires_at?: string | null;
   /** never sent by the server (it lists active links only) */
   revoked_at?: string | null;
 }
@@ -119,8 +121,8 @@ export const api = {
   createMcpToken: (label?: string) => request<IssuedMcpToken>("/api/mcp-tokens", json("POST", { label })),
   deleteMcpToken: (id: number) => request<Ok>(`/api/mcp-tokens/${id}`, json("DELETE")),
   listShares: (diagramId: number) => request<ShareLink[]>(`/api/diagrams/${diagramId}/shares`),
-  createShare: (diagramId: number, role: ShareRole, label?: string) =>
-    request<ShareLink>(`/api/diagrams/${diagramId}/shares`, json("POST", { role, label })),
+  createShare: (diagramId: number, role: ShareRole, label?: string, expiresInDays?: number) =>
+    request<ShareLink>(`/api/diagrams/${diagramId}/shares`, json("POST", { role, label, expiresInDays })),
   revokeShare: (diagramId: number, shareId: number) =>
     request<Ok>(`/api/diagrams/${diagramId}/shares/${shareId}`, json("DELETE")),
   getSharedDiagram: (token: string) => request<SharedDiagram>(`/api/shared/${encodeURIComponent(token)}`),

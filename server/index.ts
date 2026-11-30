@@ -23,6 +23,9 @@ const api = createApi(db, collab, log, history);
 // trash retention: once at start, then daily
 void history.purgeTrash().catch((e: Error) => log(`trash purge failed: ${e.message}`));
 setInterval(() => void history.purgeTrash().catch(() => {}), 24 * 3600 * 1000).unref();
+// sessions that expire and shares that time out while connected: re-check open connections every 30 s
+setInterval(() => void collab.revalidate().catch(() => {}), 30_000).unref();
+setInterval(() => void db.query(`DELETE FROM sessions WHERE expires_at < now()`).catch(() => {}), 3600_000).unref();
 
 // Next.js otherwise attaches its own "upgrade" listener to the real server on the first request, which would
 // also see (and end) /ws/diagram sockets and double-handle HMR. Give it a decoy so upgrades are routed only below.
