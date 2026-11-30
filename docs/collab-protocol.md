@@ -63,34 +63,52 @@ The share link page is `/d/<token>` (`${origin}/d/${token}`).
 Authenticated by the `erd_sid` cookie. Role: `owner` if the user owns the diagram, otherwise the role of a valid
 share token (`editor` / `viewer`). No access → server sends `{type:"error", code:"forbidden"}` and closes.
 
-All frames are JSON text.
-
-Server → client
-
-- `{type:"init", you:{clientId, id, username, role, focus}, participants:[{clientId, id, username, role, focus}], doc}`
-- `{type:"op", op, args, from}` — an edit made by another client (`from` = its clientId)
-- `{type:"snapshot", doc, from}` — full document from another editor
-- `{type:"presence", participants}` — on join/leave and when someone's `focus` changes
-- `{type:"error", code, message}`
+All frames are JSON text. The server owns the document: it validates every op, applies it, gives it the next
+document `version`, writes it to the op log (`diagram_ops`) and only then acknowledges and relays it.
 
 Client → server
 
-- `{type:"focus", entityId}` — any role; the entity this client has selected (`null` = none). `focus` in
-  participant entries lets others show "editing …".
+- `{type:"hello", pending:[opId…]}` — first frame after connecting; lists the ids of local ops the client has not
+  seen acknowledged (from before a reload or a dropped connection). The server answers with `init`.
+- `{type:"op", opId, op, args}` — owner / editor only. `opId` is unique per client (`[A-Za-z0-9_:.-]{1,100}`);
+  sending the same `opId` again is harmless (answered `ack` with `dup:true`, applied once).
+- `{type:"focus", entityId}` — any role; the entity this client has selected (`null` = none).
 
-Only `owner` / `editor` (viewer frames are ignored):
+Server → client
 
-- `{type:"op", op, args}` — relayed to every other client in the room
-- `{type:"snapshot", doc}` — becomes the room's document, relayed to others, persisted to `diagrams.data`
-  (debounced ~1 s)
+- `{type:"init", you, participants, doc, version, applied:[opId…]}` — the room document at `version`, and which of
+  the `hello.pending` ids were already applied (do not apply or send those again; send the rest).
+- `{type:"ack", opId, version, dup}` — your op was stored as `version` (`dup`: it already was).
+- `{type:"nack", opId, code, reason}` — your op was refused and not stored: `invalid` (malformed), `conflict`
+  (its target no longer exists / id already taken), `forbidden` (viewer). `server_error` / `not_ready` are
+  transient: reconnect and send it again.
+- `{type:"op", opId, op, args, version, from}` — someone else's op (`from` = clientId, `"server"` for REST saves).
+  Versions arrive strictly in order; a gap means the client must reconnect (`init` again).
+- `{type:"presence", participants}` — on join/leave and when someone's `focus` changes.
+- `{type:"error", code, message}` — `forbidden` (access lost; the socket is closed), `unsupported`.
 
-`doc` is `{entities, relationships, nodePositions, memos}` (the editor store shape).
-The server never interprets `op`/`args`; their meaning is defined by the client (`applyRemote`).
+`doc` is `{entities, relationships, nodePositions, memos}` (the editor store shape). Ops and their args are listed in
+`src/components/erd/ops.ts` and validated by `src/components/erd/validate.ts` on the server before they are applied.
+The `patch` op replaces whole records (`{k: "e"|"r"|"m"|"p", id, from, to}`); an entry whose record no longer equals
+`from` is skipped unless `force` (used for undo / redo, so undo never overwrites someone else's newer change).
 
-Sync rules:
+Client sync (`src/components/erd/sync-engine.ts`):
 
-- On `init`, every client (editors too) loads `init.doc` (silently) instead of editors pushing their own snapshot,
-  so a late joiner cannot overwrite newer edits. The room document is the latest snapshot in memory, else the DB row.
-- Editors send a `snapshot` 1.5 s after the last local document change, so actions without an op
-  (auto layout, multi delete, …) still converge.
-- A REST `PUT /api/diagrams/:id` by the owner also replaces the room document.
+- The client keeps `confirmed` (server document at `version`) and `pending` (own unacknowledged ops, also in
+  localStorage `erd-pending:<diagramId>`), and shows `confirmed + pending`.
+- Remote op → applied to `confirmed`, pending ops replayed on top. Ack → head op moves into `confirmed`.
+  Nack → op dropped, view rebased (status bar shows a notice).
+- Edits made while disconnected stay pending and are sent after the next `init`.
+- When nothing is pending the editor must equal `confirmed`; a mismatch is repaired from `confirmed`.
+
+Durability:
+
+- Acknowledged ops are in `diagram_ops` before the ack is sent. The document snapshot (`diagrams.data`,
+  `diagrams.version`) is written ~1 s after the last op; on load the server replays logged ops newer than the
+  snapshot, so a crash between the two loses nothing. The last 1000 ops behind the snapshot are kept for duplicate
+  detection; older ones are pruned.
+- `PUT /api/diagrams/:id` (owner, `{data, name?, baseVersion?}`) goes through the same log as one forced `patch`
+  op and reaches open rooms as an `op` from `"server"`. With `baseVersion` it is refused with 409
+  `version_conflict` when the document has changed since. `GET /api/diagrams/:id` returns the live document and
+  its `version`. The editor does not upload whole documents while it is connected to the diagram.
+- Schema changes are numbered migrations in `server/db.ts` (`schema_migrations` table), applied at start.

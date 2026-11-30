@@ -15,8 +15,9 @@ import {
   type User,
 } from "./auth.ts";
 import { activeShare } from "./access.ts";
-import type { Collab } from "./collab.ts";
-import { fromFile, isDiagramFile } from "./doc-format.ts";
+import { VersionConflict, type Collab } from "./collab.ts";
+import { fromFile, isDiagramFile, toFile } from "./doc-format.ts";
+import { validateDoc } from "../src/components/erd/validate.ts";
 
 const MAX_BODY = 8 * 1024 * 1024;
 const USERNAME = /^[A-Za-z0-9_.-]{3,32}$/;
@@ -134,7 +135,14 @@ const routes: [string, RegExp, Handler][] = [
       return { ok: true };
     },
   ],
-  ["GET", /^\/api\/auth\/me$/, async (c) => c.user()],
+  [
+    "GET",
+    /^\/api\/auth\/me$/,
+    async (c) => {
+      const { id, username } = await c.user();
+      return { id, username };
+    },
+  ],
   [
     "GET",
     /^\/api\/diagrams$/,
@@ -150,7 +158,7 @@ const routes: [string, RegExp, Handler][] = [
       const user = await c.user();
       const b = await c.body();
       const name = str(b.name);
-      if (!name || !isDiagramFile(b.data)) throw new HttpError(400, "invalid_input");
+      if (!name || !isDiagramFile(b.data) || validateDoc(fromFile(b.data))) throw new HttpError(400, "invalid_input");
       const [row] = await c.db.query(
         `INSERT INTO diagrams (owner_id, name, data) VALUES ($1, $2, $3) RETURNING ${DIAGRAM_META}`,
         [user.id, name, JSON.stringify(b.data)],
@@ -163,25 +171,34 @@ const routes: [string, RegExp, Handler][] = [
     /^\/api\/diagrams\/([^/]+)$/,
     async (c) => {
       const { id } = await ownDiagram(c, c.params[0]);
-      const [row] = await c.db.query(`SELECT ${DIAGRAM_META}, data FROM diagrams WHERE id = $1`, [id]);
-      return row;
+      const [row] = await c.db.query<Record<string, unknown>>(`SELECT ${DIAGRAM_META} FROM diagrams WHERE id = $1`, [id]);
+      const live = await c.collab.current(id);
+      return { ...row, data: live ? toFile(live.doc) : null, version: live?.version ?? 0 };
     },
   ],
   [
     "PUT",
     /^\/api\/diagrams\/([^/]+)$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0]);
+      const { id, user } = await ownDiagram(c, c.params[0]);
       const b = await c.body();
-      if (!isDiagramFile(b.data)) throw new HttpError(400, "invalid_input");
+      if (!isDiagramFile(b.data) || validateDoc(fromFile(b.data))) throw new HttpError(400, "invalid_input");
       const name = b.name === undefined ? null : str(b.name);
       if (b.name !== undefined && !name) throw new HttpError(400, "invalid_input");
-      const [row] = await c.db.query(
-        `UPDATE diagrams SET data = $2, name = COALESCE($3, name), updated_at = now() WHERE id = $1 RETURNING id, name, updated_at`,
-        [id, JSON.stringify(b.data), name],
+      const baseVersion = b.baseVersion === undefined ? undefined : Number(b.baseVersion);
+      if (baseVersion !== undefined && !Number.isSafeInteger(baseVersion)) throw new HttpError(400, "invalid_input");
+      let version: number;
+      try {
+        version = await c.collab.commitDoc(id, fromFile(b.data), { baseVersion, userId: user.id });
+      } catch (e) {
+        if (e instanceof VersionConflict) throw new HttpError(409, "version_conflict");
+        throw e;
+      }
+      const [row] = await c.db.query<Record<string, unknown>>(
+        `UPDATE diagrams SET name = COALESCE($2, name), updated_at = now() WHERE id = $1 RETURNING id, name, updated_at`,
+        [id, name],
       );
-      c.collab.replaceDoc(id, fromFile(b.data));
-      return row;
+      return { ...row, version };
     },
   ],
   [

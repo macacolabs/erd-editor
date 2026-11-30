@@ -3,9 +3,13 @@
 // every document-mutating action emits `{op, args}` through the installed emitter,
 // and `applyRemote` replays an op from another client without history or re-emission.
 // All ids an action creates are generated here, before emitting, so replays are deterministic.
+// Undo history is record-level (see sync.ts): each step remembers which entities / relationships / memos /
+// positions the user's own actions changed, and undo restores only records that still hold the value that
+// action left, so undoing never overwrites someone else's later edit. Undo / redo travel as `patch` ops.
 import { create } from "zustand";
 import * as D from "./doc";
 import { applyOp, type OpArgs, type OpEmitter, type OpName } from "./ops";
+import { applyPatch, diffDocs, docKey, invertPatch, mergeChanges, type PatchEntry } from "./sync";
 import type {
   Anchor,
   Doc,
@@ -32,7 +36,16 @@ let opEmitter: OpEmitter | null = null;
 export function setOpEmitter(fn: OpEmitter | null) {
   opEmitter = fn;
 }
-const emit = <K extends OpName>(op: K, args: OpArgs[K]) => opEmitter?.(op, args);
+
+/** One undo step: the records it changed, `from` = before the step, `to` = after it. */
+export type HistoryStep = PatchEntry[];
+
+/** Result of the last undo / redo: records skipped because someone else changed them since. */
+export interface UndoReport {
+  applied: number;
+  skipped: number;
+  at: number;
+}
 
 export interface PendingConnection {
   sourceId: string;
@@ -49,8 +62,9 @@ export interface ErdState extends Doc {
   collapsedEntityIds: string[];
   pendingConnection: PendingConnection | null;
   readOnly: boolean;
-  past: Doc[];
-  future: Doc[];
+  past: HistoryStep[];
+  future: HistoryStep[];
+  lastUndo: UndoReport | null;
   setReadOnly: (v: boolean) => void;
   /** Replay an op received from another client (no history, no emit). */
   applyRemote: (op: string, args: readonly unknown[]) => void;
@@ -142,26 +156,6 @@ function pruneSelection(s: ErdState, d: Doc): Partial<ErdState> {
   };
 }
 
-/** JSON with sorted keys (undefined dropped), for content comparison independent of key order. */
-function stableStringify(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? "null" : stableStringify(x))).join(",")}]`;
-  if (v && typeof v === "object") {
-    const o = v as Record<string, unknown>;
-    return `{${Object.keys(o)
-      .filter((k) => o[k] !== undefined)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(v) ?? "null";
-}
-
-/** Comparable form of a document: positions of deleted entities don't count. */
-function docKey(d: Doc): string {
-  const positions = Object.fromEntries(d.entities.map((e) => [e.id, d.nodePositions[e.id]]));
-  return stableStringify({ e: d.entities, r: d.relationships, m: d.memos, p: positions });
-}
-
 /** Fresh ids for the FK columns a relationship from `parentId` may create. */
 function fkIdsFor(entities: Entity[], parentId: string): string[] {
   return (entities.find((e) => e.id === parentId)?.columns ?? []).filter((c) => c.isPK).map(() => D.genId());
@@ -170,16 +164,52 @@ function fkIdsFor(entities: Entity[], parentId: string): string[] {
 export const useErdStore = create<ErdState>((set, get) => {
   let lastKey = "";
   let lastAt = 0;
-  /** Push current doc to history, merging rapid repeats of the same action key. */
+  /** document before the action in progress */
+  let pre: Doc | null = null;
+  /** Start an undo step (or continue the last one for rapid repeats of the same action key). */
   const snapshot = (key: string) => {
     const now = Date.now();
-    if (key === lastKey && now - lastAt < MERGE_WINDOW_MS) {
+    pre = docOf(get());
+    if (key === lastKey && now - lastAt < MERGE_WINDOW_MS && get().past.length > 0) {
       lastAt = now;
       return;
     }
     lastKey = key;
     lastAt = now;
-    set((s) => ({ past: [...s.past.slice(-(HISTORY_LIMIT - 1)), docOf(get())], future: [] }));
+    set((s) => ({ past: [...s.past.slice(-(HISTORY_LIMIT - 1)), []], future: [] }));
+  };
+  /** Fold what the action in progress changed into the current undo step. */
+  const record = () => {
+    if (!pre) return;
+    const changes = diffDocs(pre, docOf(get()));
+    pre = docOf(get());
+    if (changes.length === 0) return;
+    set((s) => {
+      const past = s.past.length ? s.past : [[]];
+      return { past: [...past.slice(0, -1), mergeChanges(past[past.length - 1], changes)] };
+    });
+  };
+  /** Record the action for undo, then send it to the room. */
+  const emit = <K extends OpName>(op: K, args: OpArgs[K]) => {
+    record();
+    opEmitter?.(op, args);
+  };
+  /**
+   * Undo (`forward` = false) or redo one step against the current document.
+   * Returns the part that was actually restored, in the step's own direction.
+   */
+  const replay = (step: HistoryStep, forward: boolean): HistoryStep => {
+    const entries = forward ? step : invertPatch(step);
+    const s = get();
+    const r = applyPatch(docOf(s), entries);
+    lastKey = "";
+    pre = null;
+    if (r.applied.length) {
+      set({ ...r.doc, ...pruneSelection(s, r.doc) });
+      opEmitter?.("patch", [r.applied, null]);
+    }
+    set({ lastUndo: { applied: r.applied.length, skipped: r.skipped.length, at: Date.now() } });
+    return forward ? r.applied : invertPatch(r.applied);
   };
   const ro = () => get().readOnly;
 
@@ -199,6 +229,7 @@ export const useErdStore = create<ErdState>((set, get) => {
     readOnly: false,
     past: [],
     future: [],
+    lastUndo: null,
     setReadOnly: (v) => set({ readOnly: v }),
     applyRemote: (op, args) =>
       set((s) => {
@@ -213,25 +244,28 @@ export const useErdStore = create<ErdState>((set, get) => {
           nodePositions: doc.nodePositions ?? {},
           memos: doc.memos ?? [],
         };
-        // e.g. the echo of our own REST save: keep object identities (and the UI) untouched
-        if (docKey(d) === docKey(docOf(s))) return {};
+        const same =
+          d.entities === s.entities && d.relationships === s.relationships && d.nodePositions === s.nodePositions && d.memos === s.memos;
+        // nothing changed: keep object identities (and the UI) untouched
+        if (same || docKey(d) === docKey(docOf(s))) return {};
         return { ...d, ...pruneSelection(s, d) };
       }),
     undo: () => {
       if (ro()) return;
-      const s = get();
-      const prev = s.past[s.past.length - 1];
-      if (!prev) return;
-      lastKey = "";
-      set({ ...prev, past: s.past.slice(0, -1), future: [docOf(s), ...s.future].slice(0, HISTORY_LIMIT) });
+      let past = get().past;
+      // steps whose actions changed nothing are skipped
+      while (past.length && past[past.length - 1].length === 0) past = past.slice(0, -1);
+      const step = past[past.length - 1];
+      if (!step) return set({ past });
+      const done = replay(step, false);
+      set((s) => ({ past: past.slice(0, -1), future: done.length ? [done, ...s.future].slice(0, HISTORY_LIMIT) : s.future }));
     },
     redo: () => {
       if (ro()) return;
-      const s = get();
-      const next = s.future[0];
-      if (!next) return;
-      lastKey = "";
-      set({ ...next, past: [...s.past.slice(-(HISTORY_LIMIT - 1)), docOf(s)], future: s.future.slice(1) });
+      const step = get().future[0];
+      if (!step) return;
+      const done = replay(step, true);
+      set((s) => ({ future: s.future.slice(1), past: done.length ? [...s.past.slice(-(HISTORY_LIMIT - 1)), done] : s.past }));
     },
     addEntity: () => {
       if (ro()) return;
@@ -514,6 +548,7 @@ export const useErdStore = create<ErdState>((set, get) => {
     setPendingConnection: (c) => set({ pendingConnection: c }),
     loadData: (entities, relationships, positions, memos = [], opts) => {
       if (!opts?.silent) snapshot("loadData");
+      else pre = null;
       set({
         entities,
         relationships,
@@ -525,8 +560,18 @@ export const useErdStore = create<ErdState>((set, get) => {
         selectedEntityIds: [],
         selectedMemoIds: [],
         collapsedEntityIds: [],
-        ...(opts?.resetHistory ? { past: [], future: [] } : {}),
+        ...(opts?.resetHistory ? { past: [], future: [], lastUndo: null } : {}),
       });
+      if (!opts?.silent) {
+        const before = pre;
+        record();
+        // while connected, a whole-document load replaces the shared document as one op
+        if (before && opEmitter) {
+          const changes = diffDocs(before, docOf(get()));
+          if (changes.length) opEmitter("patch", [changes, { force: true }]);
+        }
+      }
+      pre = null;
     },
   };
 });

@@ -2,7 +2,8 @@
 // (document ops plus subtype / exclusive-arc / layout ops).
 // Every id an op creates travels in its args, so a replay on another client builds the same document.
 // Args go through JSON, so `undefined` arrives as `null`: optional args are normalized with `opt()`.
-import * as D from "./doc";
+import * as D from "./doc.ts";
+import { applyPatch, type PatchEntry } from "./sync.ts";
 import type {
   Anchor,
   Column,
@@ -17,7 +18,7 @@ import type {
   RelationshipType,
   Subtype,
   SubtypeGroup,
-} from "./types";
+} from "./types.ts";
 
 export interface RelationshipIds {
   relationshipId: string;
@@ -64,6 +65,8 @@ export interface OpArgs {
   addSubtypeColumn: [entityId: string, subtypeId: string, column: Partial<Column> & { id: string }];
   updateSubtypeColumn: [entityId: string, subtypeId: string, columnId: string, patch: Partial<Column>];
   deleteSubtypeColumn: [entityId: string, subtypeId: string, columnId: string];
+  /** record-level replace (undo / redo / restore / import); entries that no longer match `from` are skipped unless `force` */
+  patch: [entries: PatchEntry[], opts: { force?: boolean } | null];
 }
 
 export type OpName = keyof OpArgs;
@@ -187,6 +190,10 @@ export function applyOp(doc: Doc, op: string, args: readonly unknown[]): Doc {
     case "deleteSubtypeColumn": {
       const [entityId, subtypeId, columnId] = a as OpArgs["deleteSubtypeColumn"];
       return D.deleteSubtypeColumn(doc, entityId, subtypeId, columnId);
+    }
+    case "patch": {
+      const [entries, o] = a as OpArgs["patch"];
+      return applyPatch(doc, entries ?? [], !!o?.force).doc;
     }
     default:
       return doc;

@@ -386,5 +386,11 @@
   "column.defaultAutoPlaceholder": "auto increment",
   "lint.autoIncNotInteger": "'{name}' is {type}, so it cannot auto-increment",
   "lint.autoIncNotKey": "Auto-increment column '{name}' is not a primary key or UNIQUE (fails on MySQL)",
-  "lint.autoIncMultiple": "'{name}' has {n} auto-increment columns (MySQL allows one)"
+  "lint.autoIncMultiple": "'{name}' has {n} auto-increment columns (MySQL allows one)",
+  "diagram.versionConflict": "This diagram was changed elsewhere first, so it was not saved. Reopen the diagram to see the latest version.",
+  "status.pending": "{n} change(s) waiting to sync",
+  "status.synced": "Saved on server",
+  "status.rejected": "The server rejected a change",
+  "status.rejectedConflict": "A change was not applied because someone else changed that item first",
+  "status.undoSkipped": "{n} item(s) changed by others were not undone"
 }

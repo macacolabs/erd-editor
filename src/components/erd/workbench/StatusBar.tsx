@@ -1,5 +1,6 @@
 "use client";
 // Bottom status bar: connection, save state, counts and quick toggles.
+import { useEffect, useState } from "react";
 import { useErdStore } from "../store";
 import { useAuthStore, useDiagramStore, useThemeStore } from "../app-stores";
 import { useCollabStore } from "../collab";
@@ -8,6 +9,8 @@ import { useNotationStore } from "../notation";
 import { useWorkbenchStore } from "../workbench";
 import { useProblems } from "./BottomPanel";
 
+/** how long a transient status message stays */
+const MESSAGE_MS = 6000;
 const item = "h-full px-2 flex items-center gap-1.5 whitespace-nowrap";
 const clickable = `${item} hover:bg-white/15 cursor-pointer`;
 
@@ -15,6 +18,18 @@ export function StatusBar() {
   const t = useT();
   const collabStatus = useCollabStore((s) => s.status);
   const participantCount = useCollabStore((s) => s.participants.length);
+  const pendingCount = useCollabStore((s) => s.pendingCount);
+  const notice = useCollabStore((s) => s.notice);
+  const lastUndo = useErdStore((s) => s.lastUndo);
+  // a transient message stays until MESSAGE_MS after it appeared
+  const undoAt = lastUndo?.skipped ? lastUndo.at : 0;
+  const latest = Math.max(notice?.at ?? 0, undoAt);
+  const [expired, setExpired] = useState(0);
+  useEffect(() => {
+    if (!latest) return;
+    const id = window.setTimeout(() => setExpired(latest), Math.max(0, latest + MESSAGE_MS - Date.now()));
+    return () => window.clearTimeout(id);
+  }, [latest]);
   const authed = useAuthStore((s) => s.status) === "authed";
   const currentId = useDiagramStore((s) => s.currentId);
   const dirty = useDiagramStore((s) => s.dirty);
@@ -39,9 +54,17 @@ export function StatusBar() {
     : collabStatus === "connecting"
       ? t("collab.connecting")
       : t("status.local");
+  const message =
+    latest <= expired
+      ? null
+      : undoAt === latest && lastUndo
+        ? t("status.undoSkipped", { n: lastUndo.skipped })
+        : t(notice?.code === "conflict" ? "status.rejectedConflict" : "status.rejected");
   const save = readOnly
     ? t("toolbar.readOnly")
-    : saving
+    : pendingCount > 0
+      ? t("status.pending", { n: pendingCount })
+      : saving
       ? t("status.saving")
       : !authed || currentId === null
         ? t("status.notOnServer")
@@ -64,6 +87,12 @@ export function StatusBar() {
       <span className={item} data-testid="status-save">
         {save}
       </span>
+      {message && (
+        <span className={item} data-testid="status-message" role="status">
+          <span className="material-symbols-outlined text-[14px]">info</span>
+          {message}
+        </span>
+      )}
       <button className={clickable} onClick={() => showPanel("problems")} title={t("panel.problems")} data-testid="status-problems">
         <span className="material-symbols-outlined text-[14px]">error</span>
         {count("error")}

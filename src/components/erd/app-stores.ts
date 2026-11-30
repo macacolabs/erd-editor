@@ -109,6 +109,8 @@ let suppressDirty = false;
 interface DiagramState {
   list: DiagramMeta[];
   currentId: number | null;
+  /** last server version of the current diagram this editor is known to be based on */
+  knownVersion: number;
   dirty: boolean;
   saving: boolean;
   activeSampleKey: SampleKey | null;
@@ -152,6 +154,7 @@ function endShareSession() {
 export const useDiagramStore = create<DiagramState>((set, get) => ({
   list: [],
   currentId: null,
+  knownVersion: 0,
   dirty: false,
   saving: false,
   activeSampleKey: null,
@@ -178,8 +181,9 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       await alertDialog(errorMessage(e));
       return;
     }
-    loadIntoEditor(d.data);
-    set({ currentId: id, dirty: false, activeSampleKey: null });
+    // opening is not an undoable edit (undo must never "un-open" a shared document)
+    loadIntoEditor(d.data, { silent: true, resetHistory: true });
+    set({ currentId: id, knownVersion: d.version ?? 0, dirty: false, activeSampleKey: null });
     setLastId(id);
     // Owners join the diagram's room right away, so share-link guests see their edits live.
     useCollabStore.getState().connect(id);
@@ -189,10 +193,17 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     if (saving) return;
     const t = getT();
     const data = currentFile();
+    // connected (or reconnecting): every edit is an op the server logs; nothing to upload
+    if (currentId !== null && useCollabStore.getState().isAttached(currentId)) {
+      set({ dirty: false });
+      return;
+    }
     set({ saving: true });
     try {
-      if (currentId !== null) await api.updateDiagram(currentId, data);
-      else {
+      if (currentId !== null) {
+        const r = await api.updateDiagram(currentId, data, { baseVersion: get().knownVersion });
+        set({ knownVersion: r.version });
+      } else {
         const name = await promptDialog({
           title: t("diagram.saveTitle"),
           message: t("diagram.savePrompt"),
@@ -217,12 +228,21 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   autoSave: async () => {
     const { currentId, dirty, saving } = get();
     if (!dirty || currentId === null || saving) return;
+    if (useCollabStore.getState().isAttached(currentId)) {
+      set({ dirty: false });
+      return;
+    }
     set({ saving: true });
     try {
-      await api.updateDiagram(currentId, currentFile());
-      set({ dirty: false });
-    } catch {
-      // retried on the next tick
+      const r = await api.updateDiagram(currentId, currentFile(), { baseVersion: get().knownVersion });
+      set({ dirty: false, knownVersion: r.version });
+    } catch (e) {
+      // a newer server version must not be overwritten: stop auto-saving and tell the user once
+      if (e instanceof ApiError && e.code === "version_conflict") {
+        set({ dirty: false });
+        await alertDialog(getT()("diagram.versionConflict"), getT()("diagram.saveFailedTitle"));
+      }
+      // other errors: retried on the next tick
     } finally {
       set({ saving: false });
     }
@@ -303,7 +323,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   reset: () => {
     useCollabStore.getState().disconnect();
     setLastId(null);
-    set({ list: [], currentId: null, dirty: false, saving: false, activeSampleKey: null });
+    set({ list: [], currentId: null, knownVersion: 0, dirty: false, saving: false, activeSampleKey: null });
   },
   restoreLastOpened: async () => {
     const id = getLastId();
@@ -340,10 +360,17 @@ useErdStore.subscribe((s, prev) => {
   ) {
     const d = useDiagramStore.getState();
     const patch: Partial<DiagramState> = {};
-    if (!d.dirty && useShareEnterStore.getState().diagramId === null) patch.dirty = true;
+    const attached = useCollabStore.getState().isAttached(d.currentId);
+    if (!d.dirty && !attached && useShareEnterStore.getState().diagramId === null) patch.dirty = true;
     if (d.activeSampleKey) patch.activeSampleKey = null;
     if (Object.keys(patch).length) useDiagramStore.setState(patch);
   }
+});
+
+// Keep the version the editor is based on, for REST saves that must not overwrite newer server state.
+useCollabStore.subscribe((c, prev) => {
+  if (c.version !== prev.version && c.version > 0 && c.diagramId === useDiagramStore.getState().currentId)
+    useDiagramStore.setState({ knownVersion: c.version });
 });
 
 // ---------------- auth ----------------

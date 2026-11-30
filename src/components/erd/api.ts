@@ -41,6 +41,8 @@ export interface DiagramMeta {
 }
 export interface DiagramFull extends DiagramMeta {
   data: DiagramFile;
+  /** server document version (see docs/collab-protocol.md) */
+  version: number;
 }
 export type ShareRole = "viewer" | "editor";
 export type CollabRole = "owner" | ShareRole;
@@ -82,8 +84,12 @@ export const api = {
   listDiagrams: () => request<DiagramMeta[]>("/api/diagrams"),
   getDiagram: (id: number) => request<DiagramFull>(`/api/diagrams/${id}`),
   createDiagram: (name: string, data: DiagramFile) => request<DiagramMeta>("/api/diagrams", json("POST", { name, data })),
-  updateDiagram: (id: number, data: DiagramFile, name?: string) =>
-    request<Pick<DiagramMeta, "id" | "name" | "updated_at">>(`/api/diagrams/${id}`, json("PUT", { name, data })),
+  /** `baseVersion`: refuse (409 version_conflict) if the server document has changed since that version */
+  updateDiagram: (id: number, data: DiagramFile, opts: { name?: string; baseVersion?: number } = {}) =>
+    request<Pick<DiagramMeta, "id" | "name" | "updated_at"> & { version: number }>(
+      `/api/diagrams/${id}`,
+      json("PUT", { name: opts.name, data, baseVersion: opts.baseVersion }),
+    ),
   renameDiagram: (id: number, name: string) =>
     request<Pick<DiagramMeta, "id" | "name" | "updated_at">>(`/api/diagrams/${id}`, json("PATCH", { name })),
   deleteDiagram: (id: number) => request<Ok>(`/api/diagrams/${id}`, json("DELETE")),

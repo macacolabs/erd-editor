@@ -1,4 +1,6 @@
-// Real-time rooms on /ws/diagram/:id — relays ops, keeps the latest snapshot and persists it.
+// Real-time rooms on /ws/diagram/:id. The server owns the document: it validates every op, applies it, numbers
+// it with the next document version, logs it durably and only then acknowledges and relays it.
+// Contract: docs/collab-protocol.md.
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { randomUUID } from "node:crypto";
@@ -6,89 +8,248 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { Db } from "./db.ts";
 import { userFromRequest, type User } from "./auth.ts";
 import { canEdit, diagramRole, type Role } from "./access.ts";
-import { fromFile, isDiagramFile, isEditorDoc, toFile, type EditorDoc } from "./doc-format.ts";
+import { fromFile, isDiagramFile, toFile, type EditorDoc } from "./doc-format.ts";
+import { applyOp } from "../src/components/erd/ops.ts";
+import { diffDocs } from "../src/components/erd/sync.ts";
+import { validateOp } from "../src/components/erd/validate.ts";
+import type { Doc } from "../src/components/erd/types.ts";
 
 interface Client {
   ws: WebSocket;
   clientId: string;
   user: User;
   role: Role;
+  /** share link this connection was admitted with (null = owner) */
+  shareId: number | null;
+  /** sha256 of the session cookie the connection was opened with */
+  sessionHash: string | null;
   /** entity this client has selected (shown to others as "editing …") */
   focus: string | null;
+  /** `hello` answered with `init` */
+  joined: boolean;
 }
 
 interface Room {
   id: number;
   clients: Set<Client>;
-  doc: EditorDoc | null;
+  doc: Doc;
+  version: number;
+  savedVersion: number;
   saveTimer: NodeJS.Timeout | null;
+  /** frames are processed one at a time, in arrival order */
+  queue: Promise<unknown>;
+  /** opId → version, for cheap duplicate detection of recent ops */
+  recent: Map<string, number>;
 }
 
-const SAVE_DEBOUNCE_MS = 1000;
+export interface CollabOptions {
+  /** debounce of the document snapshot write; ops themselves are logged before they are acknowledged */
+  saveDelayMs?: number;
+  /** ops kept in `diagram_ops` behind the saved snapshot (duplicate detection across restarts) */
+  keepOps?: number;
+}
+
 const MAX_FRAME = 8 * 1024 * 1024;
+const RECENT = 2000;
+const HELLO_TIMEOUT_MS = 10_000;
 const PATH = /^\/ws\/diagram\/(\d+)$/;
+const OP_ID = /^[A-Za-z0-9_:.-]{1,100}$/;
+
+export class VersionConflict extends Error {
+  readonly version: number;
+  constructor(version: number) {
+    super("version_conflict");
+    this.version = version;
+  }
+}
 
 export interface Collab {
   /** true if the request was a collab upgrade and has been handled */
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
-  /** REST save by the owner: make it the live document of an open room */
-  replaceDoc(id: number, doc: EditorDoc): void;
+  /**
+   * Replace the whole document through the op log (REST save, restore). With `baseVersion`, refuses with
+   * VersionConflict when the document has moved on. Returns the new version.
+   */
+  commitDoc(id: number, doc: EditorDoc, opts?: { baseVersion?: number; userId?: number }): Promise<number>;
+  /** live document and version of a diagram (from memory when a room is open) */
+  current(id: number): Promise<{ doc: EditorDoc; version: number } | null>;
   /** diagram deleted: drop everyone */
-  closeRoom(id: number): void;
+  closeRoom(id: number, reason?: string): void;
+  /** drop connections that no longer pass `keep` (revoked share, ended session) */
+  dropClients(match: (c: { diagramId: number; userId: number; shareId: number | null; sessionHash: string | null }) => boolean, reason: string): number;
   shutdown(): Promise<void>;
 }
 
-export function createCollab(db: Db, log: (msg: string) => void = () => {}): Collab {
+const emptyDoc = (): Doc => ({ entities: [], relationships: [], nodePositions: {}, memos: [] });
+
+export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts: CollabOptions = {}): Collab {
+  const saveDelay = opts.saveDelayMs ?? 1000;
+  const keepOps = opts.keepOps ?? 1000;
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
-  const rooms = new Map<number, Room>();
+  const rooms = new Map<number, Promise<Room | null>>();
+  const open = new Map<number, Room>();
 
   const send = (c: Client, frame: unknown) => {
     if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(frame));
   };
   const participants = (room: Room) =>
-    [...room.clients].map((c) => ({
-      clientId: c.clientId,
-      id: c.user.id,
-      username: c.user.username,
-      role: c.role,
-      focus: c.focus,
-    }));
+    [...room.clients]
+      .filter((c) => c.joined)
+      .map((c) => ({ clientId: c.clientId, id: c.user.id, username: c.user.username, role: c.role, focus: c.focus }));
   const broadcast = (room: Room, frame: unknown, except?: Client) => {
-    for (const c of room.clients) if (c !== except) send(c, frame);
+    for (const c of room.clients) if (c !== except && c.joined) send(c, frame);
+  };
+  const enqueue = <T>(room: Room, fn: () => Promise<T>): Promise<T> => {
+    const p = room.queue.then(fn, fn);
+    room.queue = p.catch(() => undefined);
+    return p;
   };
 
-  async function loadDoc(room: Room): Promise<EditorDoc | null> {
-    if (room.doc) return room.doc;
-    const rows = await db.query<{ data: unknown }>(`SELECT data FROM diagrams WHERE id = $1`, [room.id]);
-    const data = rows[0]?.data;
-    room.doc = isDiagramFile(data) ? fromFile(data) : null;
-    return room.doc;
+  /** Saved snapshot plus every logged op after it (ops acknowledged before a crash are not lost). */
+  async function load(id: number): Promise<Room | null> {
+    const rows = await db.query<{ data: unknown; version: string | number }>(`SELECT data, version FROM diagrams WHERE id = $1`, [id]);
+    if (!rows[0]) return null;
+    let doc = isDiagramFile(rows[0].data) ? (fromFile(rows[0].data) as unknown as Doc) : emptyDoc();
+    const saved = Number(rows[0].version);
+    let version = saved;
+    const ops = await db.query<{ version: string | number; op: string; args: unknown[]; op_id: string }>(
+      `SELECT version, op, args, op_id FROM diagram_ops WHERE diagram_id = $1 AND version > $2 ORDER BY version`,
+      [id, saved],
+    );
+    const recent = new Map<string, number>();
+    for (const o of ops) {
+      doc = applyOp(doc, o.op, o.args);
+      version = Number(o.version);
+      recent.set(o.op_id, version);
+    }
+    if (ops.length) log(`collab: diagram ${id} recovered ${ops.length} op(s) after the saved snapshot`);
+    const room: Room = { id, clients: new Set(), doc, version, savedVersion: saved, saveTimer: null, queue: Promise.resolve(), recent };
+    open.set(id, room);
+    return room;
+  }
+  function getRoom(id: number): Promise<Room | null> {
+    let r = rooms.get(id);
+    if (!r) {
+      r = load(id).then((room) => {
+        if (!room) rooms.delete(id);
+        return room;
+      });
+      rooms.set(id, r);
+      r.catch(() => rooms.delete(id));
+    }
+    return r;
+  }
+  function dropRoom(room: Room) {
+    if (room.saveTimer) clearTimeout(room.saveTimer);
+    room.saveTimer = null;
+    rooms.delete(room.id);
+    open.delete(room.id);
   }
 
   async function persist(room: Room) {
     room.saveTimer = null;
-    if (!room.doc) return;
+    if (room.savedVersion >= room.version) return;
+    const version = room.version;
+    const data = JSON.stringify(toFile(room.doc as unknown as EditorDoc));
     try {
-      await db.query(`UPDATE diagrams SET data = $2, updated_at = now() WHERE id = $1`, [room.id, JSON.stringify(toFile(room.doc))]);
+      await db.query(`UPDATE diagrams SET data = $2, version = $3, updated_at = now() WHERE id = $1 AND version <= $3`, [room.id, data, version]);
+      room.savedVersion = Math.max(room.savedVersion, version);
+      await db.query(`DELETE FROM diagram_ops WHERE diagram_id = $1 AND version <= $2`, [room.id, version - keepOps]);
     } catch (e) {
-      log(`collab: save failed for diagram ${room.id}: ${(e as Error).message}`);
+      log(`collab: snapshot save failed for diagram ${room.id} at v${version}: ${(e as Error).message}`);
+      // the ops are still in the log; try again later
+      if (!room.saveTimer) {
+        room.saveTimer = setTimeout(() => void persist(room), Math.max(saveDelay, 5000));
+        room.saveTimer.unref();
+      }
     }
   }
   const scheduleSave = (room: Room) => {
     if (room.saveTimer) clearTimeout(room.saveTimer);
-    room.saveTimer = setTimeout(() => void persist(room), SAVE_DEBOUNCE_MS);
+    room.saveTimer = setTimeout(() => void persist(room), saveDelay);
+    room.saveTimer.unref();
   };
+  /** Room without clients: write it out and forget it. */
+  async function maybeRetire(room: Room) {
+    if (room.clients.size > 0) return;
+    await enqueue(room, async () => {
+      if (room.clients.size > 0) return;
+      if (room.saveTimer) clearTimeout(room.saveTimer);
+      await persist(room);
+      if (room.clients.size === 0 && room.savedVersion >= room.version) dropRoom(room);
+    });
+  }
 
-  function leave(room: Room, client: Client) {
-    room.clients.delete(client);
-    broadcast(room, { type: "presence", participants: participants(room) });
-    if (room.clients.size === 0) {
-      if (room.saveTimer) {
-        clearTimeout(room.saveTimer);
-        void persist(room);
-      }
-      rooms.delete(room.id);
+  type Outcome = { kind: "ack"; version: number; dup: boolean } | { kind: "nack"; code: string; reason?: string };
+
+  /** Validate, apply, log. Must run inside the room queue. */
+  async function commit(room: Room, opId: string, op: string, args: unknown[], userId: number | null): Promise<Outcome> {
+    const known = room.recent.get(opId);
+    if (known !== undefined) return { kind: "ack", version: known, dup: true };
+    const problem = validateOp(room.doc, op, args);
+    if (problem) return { kind: "nack", code: problem.code, reason: problem.reason };
+    let next: Doc;
+    try {
+      next = applyOp(room.doc, op, args);
+    } catch (e) {
+      return { kind: "nack", code: "invalid", reason: (e as Error).message };
     }
+    const version = room.version + 1;
+    try {
+      const rows = await db.query<{ version: string }>(
+        `INSERT INTO diagram_ops (diagram_id, version, op_id, user_id, op, args) VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (diagram_id, op_id) DO NOTHING RETURNING version`,
+        [room.id, version, opId, userId, op, JSON.stringify(args)],
+      );
+      if (!rows[0]) {
+        // applied before a restart, older than the in-memory window
+        const prev = await db.query<{ version: string }>(`SELECT version FROM diagram_ops WHERE diagram_id = $1 AND op_id = $2`, [room.id, opId]);
+        const v = Number(prev[0]?.version ?? room.version);
+        room.recent.set(opId, v);
+        return { kind: "ack", version: v, dup: true };
+      }
+    } catch (e) {
+      log(`collab: op log write failed for diagram ${room.id}: ${(e as Error).message}`);
+      return { kind: "nack", code: "server_error" };
+    }
+    room.doc = next;
+    room.version = version;
+    room.recent.set(opId, version);
+    if (room.recent.size > RECENT) room.recent.delete(room.recent.keys().next().value as string);
+    scheduleSave(room);
+    return { kind: "ack", version, dup: false };
+  }
+
+  async function onHello(room: Room, client: Client, pending: unknown) {
+    const ids = Array.isArray(pending) ? pending.filter((x): x is string => typeof x === "string" && OP_ID.test(x)).slice(0, 5000) : [];
+    const applied = new Set(ids.filter((x) => room.recent.has(x)));
+    const rest = ids.filter((x) => !applied.has(x));
+    if (rest.length) {
+      const rows = await db.query<{ op_id: string }>(`SELECT op_id FROM diagram_ops WHERE diagram_id = $1 AND op_id = ANY($2)`, [room.id, rest]);
+      for (const r of rows) applied.add(r.op_id);
+    }
+    client.joined = true;
+    send(client, {
+      type: "init",
+      you: { clientId: client.clientId, id: client.user.id, username: client.user.username, role: client.role, focus: null },
+      participants: participants(room),
+      doc: room.doc,
+      version: room.version,
+      applied: [...applied],
+    });
+    broadcast(room, { type: "presence", participants: participants(room) }, client);
+  }
+
+  async function onOp(room: Room, client: Client, m: { opId?: unknown; op?: unknown; args?: unknown }) {
+    const opId = typeof m.opId === "string" && OP_ID.test(m.opId) ? m.opId : null;
+    if (!opId) return send(client, { type: "nack", opId: m.opId ?? null, code: "invalid", reason: "opId" });
+    if (!client.joined) return send(client, { type: "nack", opId, code: "not_ready" });
+    if (!canEdit(client.role)) return send(client, { type: "nack", opId, code: "forbidden" });
+    const args = Array.isArray(m.args) ? m.args : [];
+    const r = await commit(room, opId, String(m.op), args, client.user.id);
+    if (r.kind === "nack") return send(client, { type: "nack", opId, code: r.code, reason: r.reason });
+    send(client, { type: "ack", opId, version: r.version, dup: r.dup });
+    if (!r.dup) broadcast(room, { type: "op", opId, op: m.op, args, version: r.version, from: client.clientId }, client);
   }
 
   function onMessage(room: Room, client: Client, raw: string) {
@@ -99,9 +260,9 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}): Col
       return;
     }
     if (typeof msg !== "object" || msg === null) return;
-    const m = msg as { type?: unknown; op?: unknown; args?: unknown; doc?: unknown; entityId?: unknown };
+    const m = msg as { type?: unknown; op?: unknown; opId?: unknown; args?: unknown; entityId?: unknown; pending?: unknown };
     if (m.type === "focus") {
-      // any role may share what it is looking at
+      if (!client.joined) return;
       const focus = typeof m.entityId === "string" && m.entityId.length <= 200 ? m.entityId : null;
       if (client.focus !== focus) {
         client.focus = focus;
@@ -109,45 +270,66 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}): Col
       }
       return;
     }
-    if (!canEdit(client.role)) return; // viewers are read-only
-    if (m.type === "op" && typeof m.op === "string") {
-      broadcast(room, { type: "op", op: m.op, args: m.args ?? [], from: client.clientId }, client);
-    } else if (m.type === "snapshot" && isEditorDoc(m.doc)) {
-      room.doc = m.doc;
-      broadcast(room, { type: "snapshot", doc: m.doc, from: client.clientId }, client);
-      scheduleSave(room);
+    if (m.type === "hello") {
+      if (client.joined) return;
+      void enqueue(room, () => onHello(room, client, m.pending)).catch((e: Error) => {
+        log(`collab: hello failed: ${e.message}`);
+        client.ws.close(1011, "server error");
+      });
+      return;
     }
+    if (m.type === "op") {
+      void enqueue(room, () => onOp(room, client, m)).catch((e: Error) => log(`collab: op failed: ${e.message}`));
+      return;
+    }
+    if (m.type === "snapshot") send(client, { type: "error", code: "unsupported", message: "snapshots are no longer accepted; send ops" });
+  }
+
+  function leave(room: Room, client: Client) {
+    if (!room.clients.delete(client)) return;
+    broadcast(room, { type: "presence", participants: participants(room) });
+    void maybeRetire(room).catch((e: Error) => log(`collab: retire failed: ${e.message}`));
   }
 
   async function accept(ws: WebSocket, req: IncomingMessage, id: number, share: string | null) {
     const user = await userFromRequest(db, req);
-    const role = user ? await diagramRole(db, user, id, share) : null;
-    if (!user || !role) {
+    const access = user ? await diagramRole(db, user, id, share) : null;
+    if (!user || !access) {
       ws.send(JSON.stringify({ type: "error", code: "forbidden", message: user ? "no access" : "login required" }));
       ws.close(4403, "forbidden");
       return;
     }
-    let room = rooms.get(id);
+    const room = await getRoom(id);
     if (!room) {
-      room = { id, clients: new Set(), doc: null, saveTimer: null };
-      rooms.set(id, room);
+      ws.send(JSON.stringify({ type: "error", code: "forbidden", message: "not found" }));
+      ws.close(4404, "not found");
+      return;
     }
-    const r = room;
-    const client: Client = { ws, clientId: randomUUID(), user, role, focus: null };
-    r.clients.add(client);
-    ws.on("message", (data) => onMessage(r, client, data.toString()));
-    ws.on("close", () => leave(r, client));
+    const client: Client = {
+      ws,
+      clientId: randomUUID(),
+      user,
+      role: access.role,
+      shareId: access.shareId,
+      sessionHash: user.sessionHash ?? null,
+      focus: null,
+      joined: false,
+    };
+    room.clients.add(client);
+    ws.on("message", (data) => onMessage(room, client, data.toString()));
+    ws.on("close", () => leave(room, client));
     ws.on("error", () => ws.close());
-    const doc = await loadDoc(r);
-    send(client, {
-      type: "init",
-      you: { clientId: client.clientId, id: user.id, username: user.username, role },
-      participants: participants(r),
-      doc: doc ?? { entities: [], relationships: [], nodePositions: {}, memos: [] },
-    });
-    broadcast(r, { type: "presence", participants: participants(r) }, client);
-    log(`collab: ${user.username} joined diagram ${id} as ${role} (${r.clients.size} online)`);
+    setTimeout(() => {
+      if (!client.joined && ws.readyState === ws.OPEN) ws.close(4408, "hello timeout");
+    }, HELLO_TIMEOUT_MS).unref();
+    log(`collab: ${user.username} connected to diagram ${id} as ${access.role} (${room.clients.size} online)`);
   }
+
+  const kick = (room: Room, c: Client, code: string, message: string, closeCode: number) => {
+    send(c, { type: "error", code, message });
+    room.clients.delete(c);
+    c.ws.close(closeCode, code);
+  };
 
   return {
     handleUpgrade(req, socket, head) {
@@ -164,29 +346,63 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}): Col
       });
       return true;
     },
-    replaceDoc(id, doc) {
-      const room = rooms.get(id);
-      if (!room) return;
-      room.doc = doc;
-      broadcast(room, { type: "snapshot", doc, from: "server" });
+    async commitDoc(id, doc, o = {}) {
+      const room = await getRoom(id);
+      if (!room) throw new Error("not_found");
+      const version = await enqueue(room, async () => {
+        if (o.baseVersion !== undefined && o.baseVersion !== room.version) throw new VersionConflict(room.version);
+        const entries = diffDocs(room.doc, doc as unknown as Doc);
+        if (entries.length === 0) return room.version;
+        const opId = `server:${randomUUID()}`;
+        const args = [entries, { force: true }];
+        const r = await commit(room, opId, "patch", args, o.userId ?? null);
+        if (r.kind === "nack") throw new Error(`commit rejected: ${r.code} ${r.reason ?? ""}`);
+        broadcast(room, { type: "op", opId, op: "patch", args, version: r.version, from: "server" });
+        if (room.saveTimer) clearTimeout(room.saveTimer);
+        await persist(room);
+        return r.version;
+      });
+      await maybeRetire(room);
+      return version;
     },
-    closeRoom(id) {
-      const room = rooms.get(id);
+    async current(id) {
+      const live = open.get(id);
+      if (live) return { doc: live.doc as unknown as EditorDoc, version: live.version };
+      const room = await getRoom(id);
+      if (!room) return null;
+      const out = { doc: room.doc as unknown as EditorDoc, version: room.version };
+      await maybeRetire(room);
+      return out;
+    },
+    closeRoom(id, reason = "diagram deleted") {
+      const room = open.get(id);
       if (!room) return;
-      if (room.saveTimer) clearTimeout(room.saveTimer);
-      for (const c of room.clients) {
-        send(c, { type: "error", code: "forbidden", message: "diagram deleted" });
-        c.ws.close(4404, "deleted");
+      for (const c of [...room.clients]) kick(room, c, "forbidden", reason, 4404);
+      dropRoom(room);
+    },
+    dropClients(match, reason) {
+      let n = 0;
+      for (const room of open.values())
+        for (const c of [...room.clients])
+          if (match({ diagramId: room.id, userId: c.user.id, shareId: c.shareId, sessionHash: c.sessionHash })) {
+            kick(room, c, "forbidden", reason, 4403);
+            n++;
+          }
+      if (n) {
+        for (const room of open.values()) {
+          broadcast(room, { type: "presence", participants: participants(room) });
+          void maybeRetire(room).catch(() => {});
+        }
+        log(`collab: dropped ${n} connection(s): ${reason}`);
       }
-      rooms.delete(id);
+      return n;
     },
     async shutdown() {
       await Promise.all(
-        [...rooms.values()].map(async (room) => {
-          if (room.saveTimer) {
-            clearTimeout(room.saveTimer);
-            await persist(room);
-          }
+        [...open.values()].map(async (room) => {
+          await room.queue;
+          if (room.saveTimer) clearTimeout(room.saveTimer);
+          await persist(room);
           for (const c of room.clients) c.ws.close(1001, "server shutdown");
         }),
       );

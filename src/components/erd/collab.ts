@@ -1,11 +1,12 @@
 "use client";
-// Real-time collaboration over /ws/diagram/:id.
-// Contract: docs/collab-protocol.md. Notes:
-// - on `init` every client (editors too) loads `init.doc` silently instead of pushing its own snapshot;
-// - editors send a `snapshot` 1.5 s after the last local document change, so actions without an op converge;
-// - a `forbidden` error stops reconnecting; callbacks of a replaced socket are ignored.
+// Real-time collaboration over /ws/diagram/:id. Contract: docs/collab-protocol.md.
+// The sync rules (server-confirmed document + pending local ops, rebase, ack / nack, resend on reconnect)
+// live in sync-engine.ts; this module wires them to the WebSocket, localStorage and the editor store.
+// Pending ops are kept in localStorage, so a reload or a dropped connection does not lose them.
 import { create } from "zustand";
 import { deserialize } from "./doc";
+import { docKey, shareStructure } from "./sync";
+import { SyncEngine, type PendingOp } from "./sync-engine";
 import { setOpEmitter, useErdStore } from "./store";
 import type { CollabRole } from "./api";
 import type { DiagramFile, Doc } from "./types";
@@ -20,15 +21,16 @@ export interface Participant {
 }
 
 type ServerFrame =
-  | { type: "init"; you: Participant; participants: Participant[]; doc: unknown }
-  | { type: "op"; op: string; args: unknown; from: string }
-  | { type: "snapshot"; doc: unknown; from: string }
+  | { type: "init"; you: Participant; participants: Participant[]; doc: unknown; version: number; applied?: string[] }
+  | { type: "op"; opId: string; op: string; args: unknown; version: number; from: string }
+  | { type: "ack"; opId: string; version: number; dup?: boolean }
+  | { type: "nack"; opId: string; code: string; reason?: string }
   | { type: "presence"; participants: Participant[] }
   | { type: "error"; code: string; message?: string };
 
 type ClientFrame =
-  | { type: "op"; op: string; args: readonly unknown[] }
-  | { type: "snapshot"; doc: Doc }
+  | { type: "hello"; pending: string[] }
+  | { type: "op"; opId: string; op: string; args: readonly unknown[] }
   | { type: "focus"; entityId: string | null };
 
 interface SocketOpts {
@@ -62,6 +64,7 @@ export class CollabSocket {
       this.opts.onOpen();
     };
     ws.onmessage = (ev: MessageEvent) => {
+      if (this.ws !== ws) return;
       let frame: ServerFrame;
       try {
         frame = JSON.parse(typeof ev.data === "string" ? ev.data : "") as ServerFrame;
@@ -71,19 +74,36 @@ export class CollabSocket {
       this.opts.onFrame(frame);
     };
     ws.onclose = () => {
+      if (this.ws !== ws) return;
       this.opts.onClose(this.closed);
       if (!this.closed) this.scheduleReconnect();
     };
     ws.onerror = () => {};
   }
 
-  private scheduleReconnect() {
+  private scheduleReconnect(delay?: number) {
     this.retries += 1;
-    const delay = Math.min(1000 * 2 ** (this.retries - 1), 10000);
+    const d = delay ?? Math.min(1000 * 2 ** (this.retries - 1), 10000);
     this.timer = setTimeout(() => {
       this.timer = null;
       if (!this.closed) this.open();
-    }, delay);
+    }, d);
+  }
+
+  /** Drop the connection and open a new one right away (state resync). */
+  reconnectNow() {
+    if (this.closed) return;
+    const ws = this.ws;
+    this.ws = null;
+    try {
+      ws?.close();
+    } catch {
+      // already closed
+    }
+    this.opts.onClose(false);
+    this.retries = 0;
+    if (this.timer) clearTimeout(this.timer);
+    this.scheduleReconnect(50);
   }
 
   send(frame: ClientFrame) {
@@ -105,31 +125,55 @@ export class CollabSocket {
   }
 }
 
-/** Roles allowed to send ops / snapshots. */
+/** Roles allowed to send ops. */
 export function canEditRole(role: CollabRole | null | undefined): boolean {
   return role === "owner" || role === "editor";
 }
 
-const SNAPSHOT_DELAY_MS = 1500;
+const VERIFY_DELAY_MS = 800;
 
 let socket: CollabSocket | null = null;
-/** `init` received on the current connection */
-let initialized = false;
+let engine: SyncEngine | null = null;
+/** at least one `init` for the current diagram (later ones are reconnects) */
+let joinedOnce = false;
 /** a remote change is being applied */
 let applying = false;
 /** the server refused access: stop reconnecting */
 let fatal = false;
-let unsubscribeDoc: (() => void) | null = null;
-let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+let verifyTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribeFocus: (() => void) | null = null;
 let lastFocus: string | null | undefined;
+
+const pendingKey = (diagramId: number) => `erd-pending:${diagramId}`;
+function savePending(diagramId: number | null, userId: number | undefined, ops: readonly PendingOp[]) {
+  if (diagramId === null) return;
+  try {
+    if (ops.length === 0) localStorage.removeItem(pendingKey(diagramId));
+    else localStorage.setItem(pendingKey(diagramId), JSON.stringify({ userId, ops }));
+  } catch {
+    // storage full or unavailable: ops still live in memory
+  }
+}
+function loadPending(diagramId: number): { userId?: number; ops: PendingOp[] } {
+  try {
+    const raw = localStorage.getItem(pendingKey(diagramId));
+    if (!raw) return { ops: [] };
+    const v = JSON.parse(raw) as { userId?: number; ops?: PendingOp[] };
+    const ops = Array.isArray(v.ops)
+      ? v.ops.filter((o) => typeof o?.opId === "string" && typeof o.op === "string" && Array.isArray(o.args))
+      : [];
+    return { userId: v.userId, ops };
+  } catch {
+    return { ops: [] };
+  }
+}
 
 /** Share the selected entity with the room (all roles) while connected. */
 function watchFocus() {
   stopFocus();
   lastFocus = undefined;
   const sendFocus = (id: string | null) => {
-    if (id === lastFocus || !initialized || !socket) return;
+    if (id === lastFocus || !engine?.live || !socket) return;
     lastFocus = id;
     socket.send({ type: "focus", entityId: id });
   };
@@ -181,16 +225,29 @@ function wsUrl(diagramId: number, share?: string) {
 
 export type CollabStatus = "idle" | "connecting" | "live" | "error";
 
+/** Last thing the server refused, for the status bar. */
+export interface CollabNotice {
+  code: string;
+  at: number;
+}
+
 interface CollabState {
   status: CollabStatus;
   diagramId: number | null;
   role: CollabRole | null;
   you: Participant | null;
   participants: Participant[];
+  /** local ops the server has not acknowledged yet */
+  pendingCount: number;
+  /** server document version this client is in sync with */
+  version: number;
+  notice: CollabNotice | null;
   connect: (diagramId: number, share?: string) => void;
   disconnect: () => void;
   emitOp: (op: string, args: readonly unknown[]) => void;
   isLive: () => boolean;
+  /** true while connected (or reconnecting) to `diagramId`: the server saves its edits */
+  isAttached: (diagramId: number | null) => boolean;
 }
 
 export const useCollabStore = create<CollabState>((set, get) => {
@@ -202,79 +259,96 @@ export const useCollabStore = create<CollabState>((set, get) => {
       applying = false;
     }
   };
-  const scheduleSnapshot = () => {
-    if (snapshotTimer) clearTimeout(snapshotTimer);
-    snapshotTimer = setTimeout(() => {
-      snapshotTimer = null;
-      if (initialized && socket) socket.send({ type: "snapshot", doc: currentDoc() });
-    }, SNAPSHOT_DELAY_MS);
+  const syncCount = () => set({ pendingCount: engine?.pending.length ?? 0, version: engine?.version ?? 0 });
+  /** Once nothing is pending, the editor must equal the server document; repair silently if not. */
+  const scheduleVerify = () => {
+    if (verifyTimer) clearTimeout(verifyTimer);
+    verifyTimer = setTimeout(() => {
+      verifyTimer = null;
+      const c = engine?.confirmed;
+      if (!c || !engine?.live || engine.pending.length > 0) return;
+      if (docKey(c) !== docKey(currentDoc())) {
+        console.warn("[collab] local document diverged from the server; resynced");
+        remote(() => useErdStore.getState().replaceDocRemote(shareStructure(currentDoc(), c)));
+      }
+    }, VERIFY_DELAY_MS);
   };
-  /** Stop emitting ops and snapshots. */
-  const teardown = () => {
-    setOpEmitter(null);
-    if (unsubscribeDoc) {
-      unsubscribeDoc();
-      unsubscribeDoc = null;
+  const stopTimers = () => {
+    if (verifyTimer) {
+      clearTimeout(verifyTimer);
+      verifyTimer = null;
     }
-    if (snapshotTimer) {
-      clearTimeout(snapshotTimer);
-      snapshotTimer = null;
-    }
-  };
-  /** Editors: forward ops and snapshot local document changes. */
-  const install = () => {
-    teardown();
-    setOpEmitter((op, args) => get().emitOp(op, args));
-    unsubscribeDoc = useErdStore.subscribe((s, p) => {
-      if (applying) return;
-      if (
-        s.entities !== p.entities ||
-        s.relationships !== p.relationships ||
-        s.nodePositions !== p.nodePositions ||
-        s.memos !== p.memos
-      )
-        scheduleSnapshot();
-    });
   };
 
+  const makeEngine = () =>
+    new SyncEngine({
+      send: (frame) => socket?.send(frame),
+      show: (doc, fast) => {
+        if (fast) remote(() => useErdStore.getState().applyRemote(fast.op, fast.args));
+        else remote(() => useErdStore.getState().replaceDocRemote(shareStructure(currentDoc(), doc)));
+      },
+      resync: (why) => {
+        console.warn("[collab] resync:", why);
+        socket?.reconnectNow();
+      },
+      savePending: (ops) => {
+        savePending(get().diagramId, get().you?.id, ops);
+        syncCount();
+        if (ops.length === 0) scheduleVerify();
+      },
+      notify: (code) => set({ notice: { code, at: Date.now() } }),
+    });
+
   const onFrame = (f: ServerFrame) => {
+    const e = engine;
+    if (!e) return;
     switch (f.type) {
       case "init": {
-        initialized = true;
-        const editable = canEditRole(f.you.role);
         const doc = toDoc(f.doc);
-        if (doc)
+        if (!doc) return socket?.reconnectNow();
+        const stored = loadPending(get().diagramId ?? -1);
+        // ops saved by another account in this browser are not ours to send
+        if (stored.userId !== undefined && stored.userId !== f.you.id) e.pending = [];
+        const editable = canEditRole(f.you.role);
+        set({ role: f.you.role, you: f.you });
+        const local = e.init(doc, Number(f.version) || 0, f.applied ?? [], editable);
+        if (!joinedOnce)
           remote(() =>
-            useErdStore
-              .getState()
-              .loadData(doc.entities, doc.relationships, doc.nodePositions, doc.memos, {
-                silent: true,
-                resetHistory: true,
-              }),
+            useErdStore.getState().loadData(local.entities, local.relationships, local.nodePositions, local.memos, {
+              silent: true,
+              resetHistory: true,
+            }),
           );
+        else remote(() => useErdStore.getState().replaceDocRemote(shareStructure(currentDoc(), local)));
+        joinedOnce = true;
         useErdStore.getState().setReadOnly(!editable);
-        set({ status: "live", role: f.you.role, you: f.you, participants: f.participants ?? [] });
-        if (editable) install();
-        else teardown();
+        set({ status: "live", participants: f.participants ?? [] });
+        syncCount();
         watchFocus();
+        scheduleVerify();
         break;
       }
       case "op":
-        if (typeof f.op === "string")
-          remote(() => useErdStore.getState().applyRemote(f.op, Array.isArray(f.args) ? f.args : []));
+        e.remoteOp(f.op, Array.isArray(f.args) ? f.args : [], f.version);
+        syncCount();
+        if (e.pending.length === 0) scheduleVerify();
         break;
-      case "snapshot": {
-        const doc = toDoc(f.doc);
-        if (doc) remote(() => useErdStore.getState().replaceDocRemote(doc));
+      case "ack":
+        e.ack(f.opId, f.version, !!f.dup);
+        syncCount();
         break;
-      }
+      case "nack":
+        console.warn("[collab] op rejected:", f.code, f.reason ?? "");
+        e.nack(f.opId, f.code);
+        break;
       case "presence":
         set({ participants: f.participants ?? [] });
         break;
       case "error":
         if (f.code === "forbidden") {
           fatal = true;
-          set({ status: "error" });
+          e.revoke();
+          set({ status: "error", notice: { code: "forbidden", at: Date.now() } });
           socket?.close();
         }
         console.warn("[collab]", f.code, f.message);
@@ -290,47 +364,65 @@ export const useCollabStore = create<CollabState>((set, get) => {
     role: null,
     you: null,
     participants: [],
+    pendingCount: 0,
+    version: 0,
+    notice: null,
     connect: (diagramId, share) => {
       const s = get();
       if (socket && s.diagramId === diagramId && (s.status === "live" || s.status === "connecting")) return;
       get().disconnect();
-      initialized = false;
+      joinedOnce = false;
       fatal = false;
-      set({ status: "connecting", diagramId, participants: [], role: null, you: null });
+      const eng = makeEngine();
+      eng.pending = loadPending(diagramId).ops;
+      engine = eng;
+      set({ status: "connecting", diagramId, participants: [], role: null, you: null, notice: null });
+      syncCount();
+      // edits made while connecting are queued and rebased onto the server document on `init`
+      setOpEmitter((op, args) => get().emitOp(op, args));
       const sock: CollabSocket = new CollabSocket(wsUrl(diagramId, share), {
-        onOpen: () => {},
+        onOpen: () => {
+          if (socket === sock) eng.hello();
+        },
         onFrame: (f) => {
           if (socket === sock) onFrame(f);
         },
         onClose: (closed) => {
           if (socket !== sock) return; // replaced or disconnected on purpose
-          initialized = false;
-          teardown();
+          eng.closed();
           stopFocus();
+          stopTimers();
           if (closed) {
             socket = null;
+            setOpEmitter(null);
             useErdStore.getState().setReadOnly(false);
             set({ status: fatal ? "error" : "idle", participants: [] });
-          } else set({ status: "connecting" });
+          } else set({ status: "connecting", participants: [] });
         },
       });
       socket = sock;
       sock.connect();
     },
     disconnect: () => {
-      teardown();
+      setOpEmitter(null);
       stopFocus();
-      initialized = false;
+      stopTimers();
+      if (engine) savePending(get().diagramId, get().you?.id, engine.pending);
+      engine = null;
+      joinedOnce = false;
       fatal = false;
       const sock = socket;
       socket = null;
       sock?.close();
       useErdStore.getState().setReadOnly(false);
-      set({ status: "idle", diagramId: null, role: null, you: null, participants: [] });
+      set({ status: "idle", diagramId: null, role: null, you: null, participants: [], pendingCount: 0, version: 0 });
     },
     emitOp: (op, args) => {
-      if (get().isLive() && canEditRole(get().role)) socket?.send({ type: "op", op, args });
+      const role = get().role;
+      if (!engine || (role !== null && !canEditRole(role))) return;
+      engine.emit(op, args);
     },
-    isLive: () => get().status === "live" && initialized,
+    isLive: () => get().status === "live" && !!engine?.live,
+    isAttached: (diagramId) => diagramId !== null && get().diagramId === diagramId && socket !== null && !fatal,
   };
 });

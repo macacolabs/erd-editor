@@ -12,6 +12,8 @@ export const SESSION_DAYS = 30;
 export interface User {
   id: number;
   username: string;
+  /** sha256 of the session token the request carried (server-side only, never sent to clients) */
+  sessionHash?: string;
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -62,10 +64,11 @@ export async function destroySession(db: Db, token: string | undefined) {
 export async function userFromRequest(db: Db, req: IncomingMessage): Promise<User | null> {
   const token = parseCookies(req)[SESSION_COOKIE];
   if (!token) return null;
+  const hash = sha256(token);
   const rows = await db.query<User>(
     `SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.expires_at > now()`,
-    [sha256(token)],
+    [hash],
   );
-  return rows[0] ?? null;
+  return rows[0] ? { id: rows[0].id, username: rows[0].username, sessionHash: hash } : null;
 }

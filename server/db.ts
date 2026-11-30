@@ -2,8 +2,12 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
+export type Query = <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>;
+
 export interface Db {
-  query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
+  query: Query;
+  /** Run `fn` in one transaction on one connection (committed if it resolves, rolled back if it throws). */
+  transaction<T>(fn: (query: Query) => Promise<T>): Promise<T>;
   close(): Promise<void>;
   readonly kind: string;
 }
@@ -55,6 +59,20 @@ async function openPostgres(url: string): Promise<Db> {
   return {
     kind: "postgres",
     query: async <T>(sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows as T[],
+    transaction: async (fn) => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const out = await fn(async <T>(sql: string, params: unknown[] = []) => (await client.query(sql, params)).rows as T[]);
+        await client.query("COMMIT");
+        return out;
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
     close: () => pool.end(),
   };
 }
@@ -74,13 +92,79 @@ async function openPglite(dir: string): Promise<Db> {
   return {
     kind: `pglite (${dir})`,
     query: <T>(sql: string, params: unknown[] = []) => run(async () => (await db.query<T>(sql, params)).rows),
+    transaction: (fn) =>
+      run(() => db.transaction((tx) => fn(async <T>(sql: string, params: unknown[] = []) => (await tx.query<T>(sql, params)).rows))),
     close: () => db.close(),
   };
+}
+
+/**
+ * Numbered schema migrations, applied once each in order and recorded in `schema_migrations`.
+ * Never edit a released step; append a new one.
+ */
+export const MIGRATIONS: { id: number; name: string; sql: string }[] = [
+  {
+    id: 1,
+    name: "diagram versions and op log",
+    sql: `
+ALTER TABLE diagrams ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS diagram_ops (
+  diagram_id INTEGER NOT NULL REFERENCES diagrams(id) ON DELETE CASCADE,
+  version BIGINT NOT NULL,
+  op_id TEXT NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  op TEXT NOT NULL,
+  args JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (diagram_id, version),
+  UNIQUE (diagram_id, op_id)
+)`,
+  },
+  {
+    id: 2,
+    name: "version history and trash",
+    sql: `
+ALTER TABLE diagrams ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS diagram_versions (
+  id SERIAL PRIMARY KEY,
+  diagram_id INTEGER NOT NULL REFERENCES diagrams(id) ON DELETE CASCADE,
+  version BIGINT NOT NULL,
+  data JSONB NOT NULL,
+  reason TEXT NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS diagram_versions_idx ON diagram_versions(diagram_id, created_at DESC)`,
+  },
+  {
+    id: 3,
+    name: "share link expiry",
+    sql: `ALTER TABLE diagram_shares ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`,
+  },
+];
+
+async function migrate(db: Db) {
+  for (const stmt of SCHEMA.split(";").map((s) => s.trim()).filter(Boolean)) await db.query(stmt);
+  await db.query(
+    `CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  );
+  const done = new Set((await db.query<{ id: number }>(`SELECT id FROM schema_migrations`)).map((r) => r.id));
+  for (const m of MIGRATIONS) {
+    if (done.has(m.id)) continue;
+    try {
+      await db.transaction(async (q) => {
+        for (const stmt of m.sql.split(";").map((s) => s.trim()).filter(Boolean)) await q(stmt);
+        await q(`INSERT INTO schema_migrations (id, name) VALUES ($1, $2)`, [m.id, m.name]);
+      });
+    } catch (e) {
+      throw new Error(`migration ${m.id} (${m.name}) failed: ${(e as Error).message}`);
+    }
+  }
 }
 
 export async function openDb(): Promise<Db> {
   const url = process.env.DATABASE_URL;
   const db = url ? await openPostgres(url) : await openPglite(resolve(process.env.PGLITE_DIR ?? "data/pglite"));
-  for (const stmt of SCHEMA.split(";").map((s) => s.trim()).filter(Boolean)) await db.query(stmt);
+  await migrate(db);
   return db;
 }

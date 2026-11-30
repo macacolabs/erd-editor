@@ -15,6 +15,8 @@ const eslintConfig = defineConfig([
     // Local database files
     "data/**",
   ]),
+  // Test scripts poke at untyped JSON frames and documents.
+  { files: ["tests/**"], rules: { "@typescript-eslint/no-explicit-any": "off" } },
 ]);
 
 export default eslintConfig;

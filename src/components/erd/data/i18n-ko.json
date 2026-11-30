@@ -386,5 +386,11 @@
   "column.defaultAutoPlaceholder": "자동 증가",
   "lint.autoIncNotInteger": "'{name}'은(는) {type} 타입이라 자동 증가를 쓸 수 없습니다",
   "lint.autoIncNotKey": "자동 증가 컬럼 '{name}'이(가) PK나 UNIQUE가 아닙니다 (MySQL에서 오류)",
-  "lint.autoIncMultiple": "'{name}'에 자동 증가 컬럼이 {n}개 있습니다 (MySQL은 1개만 허용)"
+  "lint.autoIncMultiple": "'{name}'에 자동 증가 컬럼이 {n}개 있습니다 (MySQL은 1개만 허용)",
+  "diagram.versionConflict": "다른 곳에서 이 다이어그램이 먼저 변경되어 저장하지 않았습니다. 다이어그램을 다시 열어 최신 내용을 확인해 주세요.",
+  "status.pending": "동기화 대기 {n}건",
+  "status.synced": "서버에 저장됨",
+  "status.rejected": "서버가 변경 1건을 거부했습니다",
+  "status.rejectedConflict": "다른 사용자가 먼저 바꾼 항목이라 변경 1건이 반영되지 않았습니다",
+  "status.undoSkipped": "다른 사용자가 바꾼 {n}개 항목은 되돌리지 않았습니다"
 }
