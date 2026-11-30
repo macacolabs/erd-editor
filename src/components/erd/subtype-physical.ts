@@ -1,5 +1,6 @@
 // Turn supertype/subtype entities into plain tables for DDL export (local extension).
 import type { Column, Entity, Relationship } from "./types";
+import { sharesFk } from "./doc.ts";
 
 /**
  * - `rollup`: one table per supertype; subtype attributes become NULL-able columns of it
@@ -71,9 +72,10 @@ function separate(entities: Entity[], relationships: Relationship[]): Entity[] {
     let changed = false;
     const columns = table.columns.map((c) => {
       if (!c.isFK || !c.refEntityId || c.id.startsWith(`${table.id}:`)) return c;
-      const rels = relationships.filter(
-        (r) => r.sourceId === c.refEntityId && r.targetId === childEntityId && r.targetSubtypeId === childSubtype,
-      );
+      const tagged = c.fkRelationshipId ? relationships.find((r) => r.id === c.fkRelationshipId) : undefined;
+      const rels = tagged
+        ? relationships.filter((r) => r.id === tagged.id || sharesFk(r, tagged))
+        : relationships.filter((r) => r.sourceId === c.refEntityId && r.targetId === childEntityId && r.targetSubtypeId === childSubtype);
       const sources = new Set(rels.map((r) => r.sourceSubtypeId));
       const [only] = [...sources];
       const copy = only ? pkCopy.get(only)?.get(c.refColumnId ?? "") : undefined;

@@ -9,7 +9,7 @@ const { createCollab } = await import(`${root}/server/collab.ts`);
 const { createApi } = await import(`${root}/server/api.ts`);
 
 const db = await openDb();
-const collab = createCollab(db);
+const collab = createCollab(db, () => {}, { heartbeatMs: 300 });
 const api = createApi(db, collab);
 const server = createServer((req, res) => void api(req, res).then((h: boolean) => { if (!h) { res.statusCode = 404; res.end(); } }));
 server.on("upgrade", (req, s, h) => { if (!collab.handleUpgrade(req, s, h)) s.destroy(); });
@@ -36,8 +36,8 @@ const file = {
 };
 
 /** Connect, say hello, wait for init. */
-async function join(jar: Jar, id: number, q = "", headers: Record<string, string> = {}) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/diagram/${id}${q}`, { headers: { ...(jar.cookie ? { cookie: jar.cookie } : {}), ...headers } });
+async function join(jar: Jar, id: number, q = "", headers: Record<string, string> = {}, autoPong = true) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/diagram/${id}${q}`, { autoPong, headers: { ...(jar.cookie ? { cookie: jar.cookie } : {}), ...headers } });
   const frames: any[] = [];
   let closed = false;
   ws.on("message", (d: Buffer) => frames.push(JSON.parse(d.toString())));
@@ -120,6 +120,17 @@ assert.ok(evil.isClosed() && !evil.frames.length, "cross-site origin refused");
 const same = await join(owner, id, "", { origin: `http://127.0.0.1:${port}` });
 assert.ok(same.frames.some((f) => f.type === "init"), "same-origin accepted");
 same.ws.close();
+
+// ---- a connection that stops answering pings is removed (no ghost participants) ----
+const quiet = await join(owner, id, "", {}, false);
+const watcher = await join(owner, id);
+assert.ok(quiet.frames.some((f) => f.type === "init"));
+assert.ok(await waitClosed(quiet), "silent connection dropped by the heartbeat");
+await sleep(50);
+const last = watcher.frames.filter((f) => f.type === "presence").pop();
+assert.equal(last.participants.length, 1, "others see it leave");
+assert.equal(watcher.isClosed(), false, "answering connections stay");
+watcher.ws.close();
 
 // ---- sign-in attempts are limited ----
 const victim = `ag${tag}`;

@@ -55,7 +55,7 @@ export function useCanvasActions() {
         if (mode !== "rollup" && mode !== "separate") return;
         tables = toPhysical(entities, relationships, mode);
       }
-      downloadSql(tables, t, useSqlDialectStore.getState().dialect);
+      downloadSql(tables, t, useSqlDialectStore.getState().dialect, relationships);
     } catch (e) {
       void alertDialog(errMsg(e), t("canvas.sqlFailed"));
     }

@@ -27,7 +27,16 @@ export interface Column {
   defaultValue?: string;
   comment?: string;
   autoIncrement?: boolean;
+  /**
+   * The relationship (= FK constraint) this FK column belongs to. Columns of one constraint share it; their
+   * order in the constraint follows the parent's PK order (`refColumnId`). Absent in files from older versions
+   * (see `linkLegacyFks`).
+   */
+  fkRelationshipId?: string;
 }
+
+/** Referential action of a FK constraint. Absent = the database default (NO ACTION). */
+export type FkAction = "NO ACTION" | "RESTRICT" | "CASCADE" | "SET NULL" | "SET DEFAULT";
 
 export interface Entity {
   id: string;
@@ -102,6 +111,9 @@ export interface Relationship {
    * child takes part in only one of them. Drawn as an arc across the lines at the child end.
    */
   exclusiveArcId?: string;
+  /** FK constraint actions (the relationship is the FK constraint of its child columns) */
+  onDelete?: FkAction;
+  onUpdate?: FkAction;
 }
 
 export interface RelationshipEnds {

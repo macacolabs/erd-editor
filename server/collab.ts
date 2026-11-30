@@ -11,6 +11,7 @@ import { canEdit, diagramRole, type Role } from "./access.ts";
 import { fromFile, isDiagramFile, toFile, type EditorDoc } from "./doc-format.ts";
 import { applyOp } from "../src/components/erd/ops.ts";
 import { diffDocs } from "../src/components/erd/sync.ts";
+import { linkLegacyFks } from "../src/components/erd/doc.ts";
 import { validateDoc, validateOp } from "../src/components/erd/validate.ts";
 import type { Doc } from "../src/components/erd/types.ts";
 
@@ -51,6 +52,8 @@ export interface CollabOptions {
   keepOps?: number;
   /** called after a snapshot write (version history hooks in here) */
   onSaved?: (id: number, version: number, data: unknown) => void | Promise<void>;
+  /** ping interval for dead-connection detection */
+  heartbeatMs?: number;
 }
 
 const MAX_FRAME = 8 * 1024 * 1024;
@@ -112,6 +115,25 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
   const rooms = new Map<number, Promise<Room | null>>();
   const open = new Map<number, Room>();
+  // heartbeat: a connection that does not answer a ping within one interval is dead (sleeping laptop, lost
+  // network) and is removed, so it does not linger in the participant list
+  const alive = new WeakMap<WebSocket, boolean>();
+  const heartbeat = setInterval(() => {
+    for (const room of open.values())
+      for (const c of room.clients) {
+        if (alive.get(c.ws) === false) {
+          c.ws.terminate();
+          continue;
+        }
+        alive.set(c.ws, false);
+        try {
+          c.ws.ping();
+        } catch {
+          c.ws.terminate();
+        }
+      }
+  }, opts.heartbeatMs ?? 30_000);
+  heartbeat.unref();
 
   const send = (c: Client, frame: unknown) => {
     if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(frame));
@@ -149,6 +171,13 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
     if (ops.length) log(`collab: diagram ${id} recovered ${ops.length} op(s) after the saved snapshot`);
     const room: Room = { id, clients: new Set(), doc, version, savedVersion: saved, saveTimer: null, queue: Promise.resolve(), recent, valid: null };
     open.set(id, room);
+    // data migration: FK columns from older files get linked to their relationship, as one logged server op
+    const linked = linkLegacyFks(doc);
+    if (linked !== doc) {
+      const entries = diffDocs(doc, linked);
+      const r = await commit(room, `server:migrate-fk:${id}:${version}`, "patch", [entries, { force: true }], null);
+      if (r.kind === "ack") log(`collab: diagram ${id}: linked FK columns of an older file to their relationships`);
+    }
     return room;
   }
   function getRoom(id: number): Promise<Room | null> {
@@ -338,6 +367,8 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       ws.close(4404, "not found");
       return;
     }
+    // the socket may have closed while the session / room was being looked up: its close event is already gone
+    if (ws.readyState !== ws.OPEN) return;
     const client: Client = {
       ws,
       clientId: randomUUID(),
@@ -349,6 +380,8 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       joined: false,
     };
     room.clients.add(client);
+    alive.set(ws, true);
+    ws.on("pong", () => alive.set(ws, true));
     ws.on("message", (data) => onMessage(room, client, data.toString()));
     ws.on("close", () => leave(room, client));
     ws.on("error", () => ws.close());
@@ -472,6 +505,7 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       return n;
     },
     async shutdown() {
+      clearInterval(heartbeat);
       await Promise.all(
         [...open.values()].map(async (room) => {
           await room.queue;

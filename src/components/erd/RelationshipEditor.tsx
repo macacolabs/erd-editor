@@ -7,7 +7,7 @@ import { arcCandidates, findSubtype, relationshipSides } from "./doc";
 import { EditorModal } from "./EditorModal";
 import { confirmDeleteRelationship } from "./actions";
 import { RelPreview, Segmented, relationshipSummary } from "./editors/rel-preview";
-import type { Cardinality, Entity, RelationshipSides } from "./types";
+import type { Cardinality, Entity, FkAction, RelationshipSides } from "./types";
 
 type Participation = "mandatory" | "optional";
 
@@ -17,6 +17,44 @@ function endLabel(entities: Entity[], entityId: string, subtypeId?: string) {
   if (!e) return "?";
   const st = findSubtype(e, subtypeId);
   return st ? `${e.name}.${st.name}` : e.name;
+}
+
+const FK_ACTIONS: FkAction[] = ["RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT", "NO ACTION"];
+
+/** ON DELETE / ON UPDATE of the FK constraint this relationship stands for. */
+function FkActionsSection({ relId }: { relId: string }) {
+  const t = useT();
+  const rel = useErdStore((s) => s.relationships.find((r) => r.id === relId));
+  const update = useErdStore((s) => s.updateRelationshipFkActions);
+  const readOnly = useErdStore((s) => s.readOnly);
+  if (!rel) return null;
+  const select = (key: "onDelete" | "onUpdate") => (
+    <label className="flex items-center gap-2 text-[12px] text-on-surface">
+      <span className="w-[120px] shrink-0 text-on-surface-variant">{t(`relationship.${key}`)}</span>
+      <select
+        value={rel[key] ?? ""}
+        disabled={readOnly}
+        data-testid={`rel-${key}`}
+        onChange={(e) => update(rel.id, { [key]: (e.target.value || null) as FkAction | null })}
+        className="flex-1 min-w-0 bg-surface border border-outline-variant rounded px-2 py-1 text-[12px] font-mono text-on-surface focus:border-primary outline-none"
+      >
+        <option value="">{t("relationship.fkDefault")}</option>
+        {FK_ACTIONS.filter((a) => a !== "NO ACTION").map((a) => (
+          <option key={a} value={a}>
+            {a}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  return (
+    <div className="flex flex-col gap-2" data-testid="rel-fk-actions">
+      <span className="font-mono text-[11px] text-primary tracking-wider">{t("relationship.fkActions")}</span>
+      {select("onDelete")}
+      {select("onUpdate")}
+      <p className="text-[10px] text-outline italic m-0">{t("relationship.fkActionsHint")}</p>
+    </div>
+  );
 }
 
 /** Choose which other lines into the same child are mutually exclusive with this one (local extension). */
@@ -176,6 +214,8 @@ export function RelationshipEditor() {
                 : t("relEdit.identHintOff")}
           </p>
         </div>
+        <div className="w-full h-px bg-outline-variant/50" />
+        <FkActionsSection relId={rel.id} />
         <div className="w-full h-px bg-outline-variant/50" />
         <ExclusiveArcSection relId={rel.id} />
         {!!rel.midOffset && (

@@ -274,6 +274,19 @@ assert.equal(key(A.shown), key(B.shown));
 const saved = await db.query(`SELECT version FROM diagrams WHERE id = $1`, [id]);
 assert.equal(Number(saved[0].version), versionBefore + 1, "snapshot written after the restart");
 
+// ---- 8b. an older document (FK columns without relationship links) is migrated once, through the op log ----
+{
+  const legacy = structuredClone(file);
+  legacy.entities[1].entity.columns.push({ ...col("ou", "user_id"), isFK: true, refEntityId: "u", refColumnId: "u1" } as any);
+  (legacy.relationships as any[]).push({ id: "rel1", sourceId: "u", targetId: "o", type: "ONE_TO_MANY_NON_IDENTIFYING" });
+  const lid = (await call(alice, "POST", "/api/diagrams", { name: "legacy", data: legacy })).body.id;
+  const cur = await srv.collab.current(lid);
+  assert.equal(cur.version, 1, "migration stored as one op");
+  assert.equal(cur.doc.entities[1].columns.find((c: any) => c.id === "ou").fkRelationshipId, "rel1");
+  const again = await srv.collab.current(lid);
+  assert.equal(again.version, 1, "not repeated");
+}
+
 // ---- 9. viewers cannot change anything ----
 const view = (await call(alice, "POST", `/api/diagrams/${id}/shares`, { role: "viewer" })).body;
 const V = editor(bob, `?share=${view.token}`, "V").open();

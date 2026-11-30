@@ -139,6 +139,16 @@ export function lintDoc(doc: Pick<Doc, "entities" | "relationships">): Problem[]
       push({ severity: "error", code: "lint.danglingRelationship", vars: {}, relationshipId: r.id, where: r.id });
       continue;
     }
+    // SET NULL needs NULL-able FK columns (MySQL refuses the table, PostgreSQL fails on delete)
+    if (r.onDelete === "SET NULL" || r.onUpdate === "SET NULL") {
+      const cols = [...t.columns, ...(t.subtypeGroups ?? []).flatMap((g) => g.subtypes.flatMap((x) => x.columns))].filter(
+        (c) => c.isFK && c.refEntityId === s.id && (!c.fkRelationshipId || c.fkRelationshipId === r.id),
+      );
+      const nn = cols.find((c) => c.isNN || c.isPK);
+      if (nn) push({ severity: "warning", code: "lint.setNullNotNull", vars: { name: nn.name }, relationshipId: r.id, where: `${s.name} → ${t.name}` });
+    }
+    if (r.onDelete === "SET DEFAULT" || r.onUpdate === "SET DEFAULT")
+      push({ severity: "info", code: "lint.setDefaultMysql", vars: {}, relationshipId: r.id, where: `${s.name} → ${t.name}` });
     if ((r.sourceSubtypeId && !findSubtype(s, r.sourceSubtypeId)) || (r.targetSubtypeId && !findSubtype(t, r.targetSubtypeId)))
       push({ severity: "error", code: "lint.danglingRelationship", vars: {}, relationshipId: r.id, where: `${s.name} → ${t.name}` });
   }

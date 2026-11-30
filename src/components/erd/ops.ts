@@ -9,6 +9,7 @@ import type {
   Column,
   Doc,
   Entity,
+  FkAction,
   Memo,
   MidOffset,
   NodePositions,
@@ -48,6 +49,7 @@ export interface OpArgs {
   updateRelationshipType: [relId: string, type: RelationshipType, fkColumnIds: string[]];
   updateRelationshipSides: [relId: string, patch: Partial<RelationshipSides>, fkColumnIds: string[]];
   updateRelationshipAnchor: [relId: string, end: "source" | "target", anchor: Anchor | null];
+  updateRelationshipFkActions: [relId: string, actions: { onDelete?: FkAction | null; onUpdate?: FkAction | null }];
   updateRelationshipMidOffset: [relId: string, mid: MidOffset | null];
   deleteRelationship: [relId: string];
   setExclusiveArc: [relId: string, partnerIds: string[], arcId: string];
@@ -122,6 +124,10 @@ export function applyOp(doc: Doc, op: string, args: readonly unknown[]): Doc {
     case "updateRelationshipAnchor": {
       const [id, end, anchor] = a as OpArgs["updateRelationshipAnchor"];
       return D.updateRelationshipAnchor(doc, id, end, anchor ?? null);
+    }
+    case "updateRelationshipFkActions": {
+      const [id, actions] = a as OpArgs["updateRelationshipFkActions"];
+      return D.updateRelationshipFkActions(doc, id, actions ?? {});
     }
     case "updateRelationshipMidOffset": {
       const [id, mid] = a as OpArgs["updateRelationshipMidOffset"];

@@ -5,6 +5,7 @@ import type {
   DiagramFile,
   Doc,
   Entity,
+  FkAction,
   Memo,
   MidOffset,
   NodePositions,
@@ -138,6 +139,7 @@ function buildFkColumns(
   flags: { isPK: boolean; isNN: boolean },
   prefix = "",
   ids?: string[],
+  relationshipId?: string,
 ): Column[] {
   return parent.columns
     .filter((c) => c.isPK)
@@ -153,7 +155,59 @@ function buildFkColumns(
       isUnique: false,
       refEntityId: parentId,
       refColumnId: c.id,
+      ...(relationshipId ? { fkRelationshipId: relationshipId } : {}),
     }));
+}
+
+/**
+ * Put a new FK constraint's columns into a child column list.
+ * - a plain (non-FK) column with the same name becomes the FK column (keeps its id and position);
+ * - a name already used by another FK gets the parent name in front (`users_id`, then `users_id_2` …),
+ *   so two FKs to the same table (created_by / approved_by) stay separate constraints.
+ */
+function placeFkColumns(cols: Column[], fks: Column[], parentName: string): Column[] {
+  const out = [...cols];
+  const taken = new Set(out.map((c) => c.name));
+  for (const fk of fks) {
+    const i = out.findIndex((c) => c.name === fk.name && !c.isFK);
+    if (i >= 0) {
+      out[i] = { ...fk, id: out[i].id, logicalName: out[i].logicalName || fk.logicalName };
+      continue;
+    }
+    let name = fk.name;
+    if (taken.has(name)) {
+      const base = `${parentName}_${fk.name}`;
+      name = base;
+      for (let n = 2; taken.has(name); n++) name = `${base}_${n}`;
+    }
+    taken.add(name);
+    out.push({ ...fk, name });
+  }
+  return out;
+}
+
+/**
+ * Relationships that feed the same FK columns: lines from different subtypes of one supertype into the same
+ * child (an exclusive arc over subtypes). Every other pair of relationships has its own FK constraint.
+ */
+export function sharesFk(a: Relationship, b: Relationship): boolean {
+  return (
+    a.id !== b.id &&
+    a.sourceId === b.sourceId &&
+    a.targetId === b.targetId &&
+    (a.targetSubtypeId ?? "") === (b.targetSubtypeId ?? "") &&
+    !!a.sourceSubtypeId &&
+    !!b.sourceSubtypeId
+  );
+}
+
+/** Is `c` one of the FK columns of `rel`? Untagged (older) FK columns belong to every relationship from that parent. */
+export function isFkColumnOf(c: Column, rel: Relationship, rels: Relationship[]): boolean {
+  if (!c.isFK || c.refEntityId !== rel.sourceId) return false;
+  if (!c.fkRelationshipId) return true;
+  if (c.fkRelationshipId === rel.id) return true;
+  const owner = rels.find((r) => r.id === c.fkRelationshipId);
+  return !!owner && sharesFk(owner, rel);
 }
 
 // ---- subtype-aware column access ----
@@ -310,10 +364,9 @@ export function addRelationship(
   if (ends.targetSubtypeId && !findSubtype(child, ends.targetSubtypeId)) return none;
   const sides = { ...sidesFromType(type), ...sidesPatch };
   const self = sourceId === targetId;
-  // A subtype shares its supertype's identifier, so the FK always references the supertype's PK.
-  const fks = buildFkColumns(parent, sourceId, fkFlagsFromSides(sides), self ? "parent_" : "", ids?.fkColumnIds);
-  const names = new Set(fks.map((c) => c.name));
   const id = ids?.relationshipId ?? genId();
+  // A subtype shares its supertype's identifier, so the FK always references the supertype's PK.
+  const fks = buildFkColumns(parent, sourceId, fkFlagsFromSides(sides), self ? "parent_" : "", ids?.fkColumnIds, id);
   const rel: Relationship = {
     id,
     sourceId,
@@ -326,20 +379,18 @@ export function addRelationship(
     ...(ends.sourceSubtypeId ? { sourceSubtypeId: ends.sourceSubtypeId } : {}),
     ...(ends.targetSubtypeId ? { targetSubtypeId: ends.targetSubtypeId } : {}),
   };
+  // lines from two subtypes of one supertype into the same child share one FK
+  const shared = doc.relationships.some((r) => sharesFk(r, rel));
   return {
     doc: {
       ...doc,
-      entities: doc.entities.map((e) => {
-        if (e.id !== targetId) return e;
-        return editChildColumns(e, ends.targetSubtypeId, (cols) => [
-          ...cols.filter((c) => !names.has(c.name) || (c.isFK && c.refEntityId !== sourceId)),
-          ...fks,
-        ]);
-      }),
+      entities: shared
+        ? doc.entities
+        : doc.entities.map((e) => (e.id !== targetId ? e : editChildColumns(e, ends.targetSubtypeId, (cols) => placeFkColumns(cols, fks, parent.name)))),
       relationships: [...doc.relationships, rel],
     },
     relationshipId: id as string | null,
-    fkColumnsAdded: fks,
+    fkColumnsAdded: shared ? [] : fks,
   };
 }
 
@@ -350,14 +401,13 @@ function syncChildFks(
   flags: { isPK: boolean; isNN: boolean },
   fkColumnIds?: string[],
 ) {
+  const owns = (c: Column) => isFkColumnOf(c, rel, doc.relationships);
   return doc.entities.map((e) => {
     if (e.id !== rel.targetId) return e;
     return editChildColumns(e, rel.targetSubtypeId, (cols) => {
-      if (cols.some((c) => c.isFK && c.refEntityId === rel.sourceId))
-        return cols.map((c) => (c.isFK && c.refEntityId === rel.sourceId ? { ...c, isPK: flags.isPK, isNN: flags.isNN } : c));
-      const fks = buildFkColumns(parent, rel.sourceId, flags, "", fkColumnIds);
-      const names = new Set(fks.map((c) => c.name));
-      return [...cols.filter((c) => !names.has(c.name) || (c.isFK && c.refEntityId !== rel.sourceId)), ...fks];
+      if (cols.some(owns)) return cols.map((c) => (owns(c) ? { ...c, isPK: flags.isPK, isNN: flags.isNN } : c));
+      const fks = buildFkColumns(parent, rel.sourceId, flags, rel.sourceId === rel.targetId ? "parent_" : "", fkColumnIds, rel.id);
+      return placeFkColumns(cols, fks, parent.name);
     });
   });
 }
@@ -422,29 +472,88 @@ export function updateRelationshipMidOffset(doc: Doc, relId: string, mid: MidOff
   };
 }
 
+/** ON DELETE / ON UPDATE of the relationship's FK constraint (`null` = database default). */
+export function updateRelationshipFkActions(
+  doc: Doc,
+  relId: string,
+  actions: { onDelete?: FkAction | null; onUpdate?: FkAction | null },
+): Doc {
+  return {
+    ...doc,
+    relationships: doc.relationships.map((r) => {
+      if (r.id !== relId) return r;
+      const n = { ...r };
+      for (const k of ["onDelete", "onUpdate"] as const) {
+        if (!(k in actions)) continue;
+        const v = actions[k];
+        if (v) n[k] = v;
+        else delete n[k];
+      }
+      return n;
+    }),
+  };
+}
+
+/**
+ * Older files have FK columns without `fkRelationshipId`: attach each to the relationship it came from
+ * (same parent and child, same target subtype). Returns the same document when there is nothing to do.
+ */
+export function linkLegacyFks(doc: Doc): Doc {
+  let changed = false;
+  const tag = (cols: Column[], childId: string, subtypeId: string | undefined) => {
+    let local = false;
+    const out = cols.map((c) => {
+      if (!c.isFK || !c.refEntityId || c.fkRelationshipId) return c;
+      const rel = doc.relationships.find(
+        (r) => r.sourceId === c.refEntityId && r.targetId === childId && (r.targetSubtypeId ?? undefined) === subtypeId,
+      );
+      if (!rel) return c;
+      local = true;
+      return { ...c, fkRelationshipId: rel.id };
+    });
+    return local ? out : cols;
+  };
+  const entities = doc.entities.map((e) => {
+    const columns = tag(e.columns, e.id, undefined);
+    const groups = e.subtypeGroups?.map((g) => {
+      const subtypes = g.subtypes.map((s) => {
+        const cols = tag(s.columns, e.id, s.id);
+        return cols === s.columns ? s : { ...s, columns: cols };
+      });
+      return subtypes.every((s, i) => s === g.subtypes[i]) ? g : { ...g, subtypes };
+    });
+    const groupsChanged = !!groups && groups.some((g, i) => g !== e.subtypeGroups?.[i]);
+    if (columns === e.columns && !groupsChanged) return e;
+    changed = true;
+    return { ...e, columns, ...(groupsChanged ? { subtypeGroups: groups } : {}) };
+  });
+  return changed ? { ...doc, entities } : doc;
+}
+
 export function deleteRelationship(doc: Doc, relId: string) {
   const rel = doc.relationships.find((r) => r.id === relId);
   if (!rel) return { doc, removed: false };
-  // Two subtypes of one supertype may feed the same FK (exclusive relationships): keep it while another line still does.
-  const shared = doc.relationships.some(
-    (r) =>
-      r.id !== relId &&
-      r.sourceId === rel.sourceId &&
-      r.targetId === rel.targetId &&
-      (r.targetSubtypeId ?? "") === (rel.targetSubtypeId ?? ""),
+  // Two subtypes of one supertype may feed the same FK (exclusive relationships): keep it while another line
+  // still does, and hand the columns over to that line.
+  const heir = doc.relationships.find((r) => sharesFk(r, rel));
+  const owns = (c: Column) => isFkColumnOf(c, rel, doc.relationships);
+  // untagged (older) columns are shared by every relationship from that parent: keep them while one is left
+  const otherFromParent = doc.relationships.some(
+    (r) => r.id !== relId && r.sourceId === rel.sourceId && r.targetId === rel.targetId && (r.targetSubtypeId ?? "") === (rel.targetSubtypeId ?? ""),
   );
+  const drop = (c: Column) => owns(c) && (c.fkRelationshipId ? c.fkRelationshipId === rel.id || !heir : !otherFromParent);
   return {
     doc: {
       ...doc,
-      entities: shared
-        ? doc.entities
-        : doc.entities.map((e) =>
-            e.id === rel.targetId
-              ? editChildColumns(e, rel.targetSubtypeId, (cols) =>
-                  cols.filter((c) => !(c.isFK && c.refEntityId === rel.sourceId)),
-                )
-              : e,
-          ),
+      entities: doc.entities.map((e) =>
+        e.id === rel.targetId
+          ? editChildColumns(e, rel.targetSubtypeId, (cols) =>
+              heir
+                ? cols.map((c) => (owns(c) && c.fkRelationshipId === rel.id ? { ...c, fkRelationshipId: heir.id } : c))
+                : cols.filter((c) => !drop(c)),
+            )
+          : e,
+      ),
       relationships: normalizeArcs(doc.relationships.filter((r) => r.id !== relId)),
     },
     removed: true,
@@ -641,6 +750,8 @@ function pickRelationship(r: Relationship): Relationship {
     ...(r.sourceSubtypeId ? { sourceSubtypeId: r.sourceSubtypeId } : {}),
     ...(r.targetSubtypeId ? { targetSubtypeId: r.targetSubtypeId } : {}),
     ...(r.exclusiveArcId ? { exclusiveArcId: r.exclusiveArcId } : {}),
+    ...(r.onDelete ? { onDelete: r.onDelete } : {}),
+    ...(r.onUpdate ? { onUpdate: r.onUpdate } : {}),
   };
 }
 
@@ -663,10 +774,11 @@ export function deserialize(file: DiagramFile) {
   file.entities.forEach(({ entity, position }) => {
     positions[entity.id] = position;
   });
-  return {
+  const doc = linkLegacyFks({
     entities: file.entities.map((e) => pickEntity(e.entity)),
     relationships: file.relationships.map(pickRelationship),
-    positions,
+    nodePositions: positions,
     memos: file.memos ?? [],
-  };
+  });
+  return { entities: doc.entities, relationships: doc.relationships, positions: doc.nodePositions, memos: doc.memos };
 }

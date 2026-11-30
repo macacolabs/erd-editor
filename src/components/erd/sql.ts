@@ -1,5 +1,5 @@
 // DDL generation for MySQL 8 and PostgreSQL. Pure (no DOM), so it can be tested and previewed.
-import type { Column, Entity } from "./types";
+import type { Column, Entity, FkAction, Relationship } from "./types";
 
 export type SqlDialect = "mysql" | "postgresql";
 export const SQL_DIALECTS: readonly SqlDialect[] = ["mysql", "postgresql"];
@@ -153,25 +153,52 @@ interface ForeignKey {
   parent: Entity;
   cols: Column[];
   refCols: Column[];
+  onDelete?: FkAction;
+  onUpdate?: FkAction;
 }
 
-function foreignKeys(ordered: Entity[], byId: Map<string, Entity>): ForeignKey[] {
+/**
+ * One constraint per relationship: FK columns are grouped by `fkRelationshipId`, so two FKs to the same table
+ * (orders.created_by / orders.approved_by → users) stay separate, and a composite FK keeps the parent's PK order.
+ * Columns without that link (older files, subtype tables) are grouped per parent table, starting a new
+ * constraint whenever a parent column would repeat.
+ */
+export function foreignKeys(ordered: Entity[], byId: Map<string, Entity>, relationships: Relationship[] = []): ForeignKey[] {
+  const rels = new Map(relationships.map((r) => [r.id, r]));
   const names = new Set<string>();
   const out: ForeignKey[] = [];
   for (const e of ordered) {
-    const groups = new Map<string, Column[]>();
+    const groups = new Map<string, { parent: Entity; cols: Column[]; rel?: Relationship }>();
+    let legacySplit = 0;
     for (const c of e.columns) {
       if (!c.isFK || !c.refEntityId) continue;
       const parent = byId.get(c.refEntityId);
       if (!parent || !parent.columns.some((pc) => pc.id === c.refColumnId)) continue;
-      groups.set(c.refEntityId, [...(groups.get(c.refEntityId) ?? []), c]);
+      let key = c.fkRelationshipId ? `rel:${c.fkRelationshipId}:${c.refEntityId}` : `legacy:${c.refEntityId}:${legacySplit}`;
+      if (!c.fkRelationshipId && groups.get(key)?.cols.some((x) => x.refColumnId === c.refColumnId)) {
+        legacySplit++;
+        key = `legacy:${c.refEntityId}:${legacySplit}`;
+      }
+      const g = groups.get(key) ?? { parent, cols: [], rel: c.fkRelationshipId ? rels.get(c.fkRelationshipId) : undefined };
+      g.cols.push(c);
+      groups.set(key, g);
     }
-    for (const [pid, cols] of groups) {
-      const parent = byId.get(pid) as Entity;
+    for (const { parent, cols, rel } of groups.values()) {
+      // constraint column order = the parent's key order
+      const pos = (c: Column) => parent.columns.findIndex((pc) => pc.id === c.refColumnId);
+      const sorted = [...cols].sort((a, b) => pos(a) - pos(b));
       let name = `fk_${e.name}_${parent.name}`;
       for (let i = 2; names.has(name); i++) name = `fk_${e.name}_${parent.name}_${i}`;
       names.add(name);
-      out.push({ name, table: e, parent, cols, refCols: cols.map((c) => parent.columns.find((pc) => pc.id === c.refColumnId) as Column) });
+      out.push({
+        name,
+        table: e,
+        parent,
+        cols: sorted,
+        refCols: sorted.map((c) => parent.columns.find((pc) => pc.id === c.refColumnId) as Column),
+        onDelete: rel?.onDelete,
+        onUpdate: rel?.onUpdate,
+      });
     }
   }
   return out;
@@ -182,15 +209,18 @@ const tableComment = (e: Entity) => [e.logicalName?.trim(), e.description?.trim(
 /**
  * DDL for all entities.
  * `header`: first comment line (already localized), e.g. "-- Exported … (2026-01-01)".
+ * `relationships`: supply ON DELETE / ON UPDATE of each FK constraint.
  */
-export function buildSql(entities: Entity[], dialect: SqlDialect, header: string): string {
+export function buildSql(entities: Entity[], dialect: SqlDialect, header: string, relationships: Relationship[] = []): string {
   const d = DIALECTS[dialect];
   const byId = new Map(entities.map((e) => [e.id, e]));
   const ordered = orderByDependency(entities);
-  const fks = foreignKeys(ordered, byId);
+  const fks = foreignKeys(ordered, byId, relationships);
   const q = d.ident;
+  const actions = (fk: ForeignKey) =>
+    `${fk.onDelete && fk.onDelete !== "NO ACTION" ? ` ON DELETE ${fk.onDelete}` : ""}${fk.onUpdate && fk.onUpdate !== "NO ACTION" ? ` ON UPDATE ${fk.onUpdate}` : ""}`;
   const fkClause = (fk: ForeignKey) =>
-    `FOREIGN KEY (${fk.cols.map((c) => q(c.name)).join(", ")}) REFERENCES ${q(fk.parent.name)} (${fk.refCols.map((c) => q(c.name)).join(", ")})`;
+    `FOREIGN KEY (${fk.cols.map((c) => q(c.name)).join(", ")}) REFERENCES ${q(fk.parent.name)} (${fk.refCols.map((c) => q(c.name)).join(", ")})${actions(fk)}`;
 
   const columnDef = (c: Column) => {
     const parts = [q(c.name), d.type(c)];

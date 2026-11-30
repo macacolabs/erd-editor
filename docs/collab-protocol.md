@@ -132,3 +132,17 @@ Durability:
   `version_conflict` when the document has changed since. `GET /api/diagrams/:id` returns the live document and
   its `version`. The editor does not upload whole documents while it is connected to the diagram.
 - Schema changes are numbered migrations in `server/db.ts` (`schema_migrations` table), applied at start.
+
+## FK constraints
+
+Every relationship is one FK constraint. The child's FK columns carry `fkRelationshipId` (the relationship id);
+their order inside the constraint follows the parent's PK order through `refColumnId`, whatever the column order
+in the child. Two relationships from the same parent therefore give two constraints (e.g. `created_by` and
+`approved_by` → `users`). The only shared case is lines from different subtypes of one supertype into the same
+child (exclusive arc over subtypes): they feed one FK. `onDelete` / `onUpdate` on the relationship
+(`NO ACTION`, `RESTRICT`, `CASCADE`, `SET NULL`, `SET DEFAULT`) become the constraint's actions.
+
+Older documents have FK columns without `fkRelationshipId`. The server links them to their relationship the first
+time it loads such a diagram, as one logged `patch` op; opened files are linked on load in the editor.
+
+Connections are pinged every 30 s; one that does not answer within the next interval is closed.

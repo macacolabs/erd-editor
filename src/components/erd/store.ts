@@ -16,6 +16,7 @@ import type {
   EditorKind,
   Entity,
   Column,
+  FkAction,
   Memo,
   MidOffset,
   NodePositions,
@@ -108,6 +109,7 @@ export interface ErdState extends Doc {
   updateRelationshipSides: (id: string, patch: Partial<RelationshipSides>) => void;
   updateRelationshipAnchor: (id: string, end: "source" | "target", anchor: Anchor | null) => void;
   updateRelationshipMidOffset: (id: string, mid: MidOffset | null) => void;
+  updateRelationshipFkActions: (id: string, actions: { onDelete?: FkAction | null; onUpdate?: FkAction | null }) => void;
   deleteRelationship: (id: string) => void;
   moveNodes: (entities: { id: string; pos: Position }[], memos: { id: string; x: number; y: number }[]) => void;
   setAllPositions: (positions: NodePositions) => void;
@@ -492,6 +494,12 @@ export const useErdStore = create<ErdState>((set, get) => {
       snapshot(`relMid:${id}`);
       set((s) => D.updateRelationshipMidOffset(docOf(s), id, mid));
       emit("updateRelationshipMidOffset", [id, mid]);
+    },
+    updateRelationshipFkActions: (id, actions) => {
+      if (ro() || !get().relationships.find((r) => r.id === id)) return;
+      snapshot(`relFkActions:${id}`);
+      set((s) => D.updateRelationshipFkActions(docOf(s), id, actions));
+      emit("updateRelationshipFkActions", [id, actions]);
     },
     deleteRelationship: (id) => {
       if (ro() || !get().relationships.find((r) => r.id === id)) return;

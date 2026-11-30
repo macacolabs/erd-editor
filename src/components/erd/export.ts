@@ -1,8 +1,8 @@
-// PNG export and MySQL DDL export.
+// PNG export and DDL export (MySQL / PostgreSQL).
 import { getNodesBounds, getViewportForBounds, type Node } from "@xyflow/react";
 import { toPng } from "html-to-image";
 import { getT, type TFn } from "./i18n";
-import type { Entity } from "./types";
+import type { Entity, Relationship } from "./types";
 import { buildSql, type SqlDialect } from "./sql";
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -34,14 +34,14 @@ export async function exportPng(nodes: Node[]): Promise<void> {
 }
 
 /** DDL for all entities in the chosen dialect, with a localized header line. */
-export function generateSql(entities: Entity[], t: TFn, dialect: SqlDialect = "mysql"): string {
-  return buildSql(entities, dialect, t("sql.header", { date: today() }));
+export function generateSql(entities: Entity[], t: TFn, dialect: SqlDialect = "mysql", relationships: Relationship[] = []): string {
+  return buildSql(entities, dialect, t("sql.header", { date: today() }), relationships);
 }
 
 /** Download the DDL as erd-YYYY-MM-DD-<dialect>.sql. */
-export function downloadSql(entities: Entity[], t: TFn, dialect: SqlDialect = "mysql"): void {
+export function downloadSql(entities: Entity[], t: TFn, dialect: SqlDialect = "mysql", relationships: Relationship[] = []): void {
   if (entities.length === 0) return;
-  const sql = generateSql(entities, t, dialect);
+  const sql = generateSql(entities, t, dialect, relationships);
   const blob = new Blob([sql], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

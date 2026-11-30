@@ -427,5 +427,12 @@
   "file.unsupportedVersion": "This file version ({version}) cannot be read by this app. Update the app and open it again.",
   "file.invalidContent": "The file was not opened because its content is invalid. ({detail})",
   "error.invalidDocument": "The diagram was not saved because its content is invalid.",
-  "error.unsupportedVersion": "Unsupported file version."
+  "error.unsupportedVersion": "Unsupported file version.",
+  "lint.setNullNotNull": "SET NULL, but FK column {name} is NOT NULL. Make the column nullable or pick another action.",
+  "lint.setDefaultMysql": "SET DEFAULT is not supported by MySQL (InnoDB); it only works in PostgreSQL.",
+  "relationship.fkActions": "Referential actions (FK)",
+  "relationship.onDelete": "On delete",
+  "relationship.onUpdate": "On update",
+  "relationship.fkDefault": "Default (NO ACTION)",
+  "relationship.fkActionsHint": "What this relationship's FK does when the parent row is deleted or its key changes."
 }

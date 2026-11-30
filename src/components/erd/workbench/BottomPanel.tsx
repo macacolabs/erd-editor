@@ -97,7 +97,7 @@ function SqlView() {
     if (entities.length === 0) return "";
     const tables = withSubtypes ? toPhysical(entities, relationships, mode) : entities;
     // drop the dated header line so the preview does not churn
-    return generateSql(tables, t, dialect).split("\n").slice(1).join("\n").trim();
+    return generateSql(tables, t, dialect, relationships).split("\n").slice(1).join("\n").trim();
   }, [entities, relationships, mode, withSubtypes, t, dialect]);
   const seg = (on: boolean) =>
     `h-5 px-2 text-[11px] cursor-pointer ${on ? "bg-primary-container text-on-primary-container" : "text-on-surface-variant hover:bg-surface-variant"}`;

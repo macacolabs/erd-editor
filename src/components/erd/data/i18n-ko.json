@@ -427,5 +427,12 @@
   "file.unsupportedVersion": "이 프로그램이 읽을 수 없는 파일 버전({version})입니다. 프로그램을 최신으로 업데이트한 뒤 다시 열어 주세요.",
   "file.invalidContent": "파일 내용이 올바르지 않아 열지 않았습니다. ({detail})",
   "error.invalidDocument": "다이어그램 내용이 올바르지 않아 저장하지 않았습니다.",
-  "error.unsupportedVersion": "지원하지 않는 파일 버전입니다."
+  "error.unsupportedVersion": "지원하지 않는 파일 버전입니다.",
+  "lint.setNullNotNull": "SET NULL 동작인데 FK 컬럼 {name}이(가) NOT NULL입니다. 컬럼을 NULL 허용으로 바꾸거나 다른 동작을 고르세요.",
+  "lint.setDefaultMysql": "SET DEFAULT는 MySQL(InnoDB)에서 지원하지 않습니다. PostgreSQL에서만 동작합니다.",
+  "relationship.fkActions": "참조 동작 (FK)",
+  "relationship.onDelete": "삭제 시 (ON DELETE)",
+  "relationship.onUpdate": "변경 시 (ON UPDATE)",
+  "relationship.fkDefault": "기본 (NO ACTION)",
+  "relationship.fkActionsHint": "부모 행이 지워지거나 키가 바뀔 때 이 관계의 FK가 어떻게 동작할지 정합니다."
 }
