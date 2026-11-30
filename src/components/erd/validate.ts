@@ -105,7 +105,7 @@ const indexFields: Shape = {
   id,
   name: opt(str(128)),
   unique: opt(bool),
-  columns: list(shape({ columnId: id, desc: opt(bool) }, ["columnId"]), 64),
+  columns: list(shape({ columnId: id, desc: opt(bool), length: opt(num) }, ["columnId"]), 64),
 };
 const entityFields: Shape = {
   id,

@@ -446,7 +446,7 @@
   "lint.uniqueSameAsPk": "UNIQUE ({name}) covers the same columns as the primary key and is not needed.",
   "lint.emptyCheck": "A CHECK constraint has an empty expression.",
   "lint.emptyIndex": "An index has no columns.",
-  "lint.indexLongType": "Column {name} ({type}) is in an index or UNIQUE. MySQL needs a prefix length for TEXT/BLOB and cannot index JSON directly.",
+  "lint.indexLongType": "Column {name} ({type}) is in an index or UNIQUE. MySQL needs a prefix length for TEXT/BLOB (the index column's length box) and cannot index JSON directly.",
   "entity.schema": "Schema",
   "entity.schemaPlaceholder": "empty = default schema",
   "constraint.section": "Constraints · Indexes",
@@ -464,5 +464,7 @@
   "constraint.desc": "Descending",
   "constraint.remove": "Remove",
   "constraint.moveUp": "Move earlier",
-  "constraint.removeColumn": "Remove column"
+  "constraint.removeColumn": "Remove column",
+  "constraint.prefix": "len",
+  "constraint.prefixHint": "MySQL prefix length: TEXT/BLOB columns are indexed on their first N characters. Not used for PostgreSQL."
 }

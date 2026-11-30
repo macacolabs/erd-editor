@@ -301,12 +301,14 @@ export function buildSql(
     });
     for (const x of e.indexes ?? []) {
       const cols = x.columns
-        .map((ic) => ({ name: colName(e, ic.columnId), desc: !!ic.desc }))
-        .filter((c): c is { name: string; desc: boolean } => !!c.name);
+        .map((ic) => ({ name: colName(e, ic.columnId), desc: !!ic.desc, length: ic.length }))
+        .filter((c): c is { name: string; desc: boolean; length: number | undefined } => !!c.name);
+      const prefix = (c: { length?: number }) =>
+        dialect === "mysql" && c.length && Number.isInteger(c.length) && c.length > 0 ? `(${c.length})` : "";
       if (cols.length === 0) continue;
       const name = named(x.name, `${x.unique ? "ux" : "ix"}_${e.name}_${cols.map((c) => c.name).join("_")}`);
       indexes.push(
-        `CREATE ${x.unique ? "UNIQUE " : ""}INDEX ${q(name)} ON ${tn(e)} (${cols.map((c) => `${q(c.name)}${c.desc ? " DESC" : ""}`).join(", ")});`,
+        `CREATE ${x.unique ? "UNIQUE " : ""}INDEX ${q(name)} ON ${tn(e)} (${cols.map((c) => `${q(c.name)}${prefix(c)}${c.desc ? " DESC" : ""}`).join(", ")});`,
       );
     }
     if (dialect === "mysql") {

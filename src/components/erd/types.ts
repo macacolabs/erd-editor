@@ -75,6 +75,8 @@ export interface CheckConstraint {
 export interface IndexColumn {
   columnId: string;
   desc?: boolean;
+  /** MySQL prefix length for TEXT / BLOB / long VARCHAR columns (`col(20)`); ignored for PostgreSQL */
+  length?: number;
 }
 
 export interface TableIndex {

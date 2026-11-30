@@ -84,6 +84,17 @@ assert.match(my, /CREATE DATABASE IF NOT EXISTS `sales`/);
 assert.match(my, /CREATE TABLE `sales`\.`order_line`/);
 assert.match(my, /CREATE INDEX `ix_order_line_sku_price` ON `sales`\.`order_line` \(`sku`, `price` DESC\);/);
 
+// ---- MySQL prefix length on TEXT index columns ----
+{
+  let t: any = applyOp(doc, "updateColumn", ["l", "l5", { type: "TEXT" }]);
+  t = applyOp(t, "updateEntity", ["l", { indexes: [{ id: "i1", columns: [{ columnId: "l5", length: 12 }, { columnId: "l4", desc: true }] }] }]);
+  assert.match(buildSql(t.entities, "mysql", "--", t.relationships), /\(`sku`\(12\), `price` DESC\)/);
+  assert.match(buildSql(t.entities, "postgresql", "--", t.relationships), /\("sku", "price" DESC\)/, "PostgreSQL ignores the prefix");
+  assert.equal(L.lintDoc(t).some((p: any) => p.code === "lint.indexLongType"), false, "prefix satisfies the MySQL rule");
+  const noPrefix = applyOp(t, "updateEntity", ["l", { indexes: [{ id: "i1", columns: [{ columnId: "l5" }] }] }]);
+  assert.equal(L.lintDoc(noPrefix).some((p: any) => p.code === "lint.indexLongType"), true);
+}
+
 // ---- removing columns keeps constraints / indexes valid ----
 let d2 = applyOp(doc, "deleteColumn", ["l", "l3"]);
 assert.deepEqual(E(d2, "l").uniques[0].columnIds, ["l2"], "column dropped from the UNIQUE");

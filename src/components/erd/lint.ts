@@ -96,10 +96,18 @@ export function lintDoc(doc: Pick<Doc, "entities" | "relationships">): Problem[]
     for (const x of e.indexes ?? []) {
       if (x.columns.length === 0) push({ severity: "warning", code: "lint.emptyIndex", vars: {}, entityId: e.id, where: e.name });
     }
-    const keyed = [...(e.uniques ?? []).flatMap((u) => u.columnIds), ...(e.indexes ?? []).flatMap((x) => x.columns.map((c) => c.columnId))];
-    for (const id of new Set(keyed)) {
-      const c = colById.get(id);
-      if (c && ["TEXT", "BLOB", "JSON"].includes(c.type))
+    // index columns with a prefix length are fine for TEXT / BLOB (JSON still cannot be indexed directly)
+    const keyed = [
+      ...(e.uniques ?? []).flatMap((u) => u.columnIds.map((columnId) => ({ columnId, length: undefined as number | undefined }))),
+      ...(e.indexes ?? []).flatMap((x) => x.columns),
+    ];
+    const flagged = new Set<string>();
+    for (const k of keyed) {
+      const c = colById.get(k.columnId);
+      if (!c || flagged.has(c.id)) continue;
+      const needs = c.type === "JSON" || (["TEXT", "BLOB"].includes(c.type) && !k.length);
+      if (needs) flagged.add(c.id);
+      if (needs)
         push({ severity: "warning", code: "lint.indexLongType", vars: { name: c.name, type: c.type }, entityId: e.id, where: `${e.name}.${c.name}` });
     }
 

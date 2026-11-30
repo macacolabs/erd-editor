@@ -197,6 +197,21 @@ function EntityNodeImpl({ data }: NodeProps<EntityFlowNode>) {
     cancelEdit();
   };
 
+  /** Constraint / index membership of a column, for the small markers after its name. */
+  const keyMarks = (col: Column): { label: string; title: string }[] => {
+    const marks: { label: string; title: string }[] = [];
+    const uq = (entity.uniques ?? []).filter((u) => u.columnIds.includes(col.id));
+    if ((col.isUnique && !col.isPK) || uq.length)
+      marks.push({ label: "U", title: [t("constraint.unique"), ...uq.map((u) => u.name || u.columnIds.map((id) => entity.columns.find((c) => c.id === id)?.name).join(", "))].join(" · ") });
+    const ix = (entity.indexes ?? []).filter((x) => x.columns.some((c) => c.columnId === col.id));
+    if (ix.length)
+      marks.push({
+        label: ix.some((x) => x.unique) ? "UX" : "IX",
+        title: [t("constraint.index"), ...ix.map((x) => x.name || x.columns.map((c) => entity.columns.find((cc) => cc.id === c.columnId)?.name).join(", "))].join(" · "),
+      });
+    return marks;
+  };
+
   const renderColumn = (col: Column, isPkRow: boolean) => {
     const editName = editing === `col-name-${col.id}`;
     const editLogical = editing === `col-logicalName-${col.id}`;
@@ -283,6 +298,16 @@ function EntityNodeImpl({ data }: NodeProps<EntityFlowNode>) {
               *
             </span>
           )}
+          {keyMarks(col).map((m) => (
+            <span
+              key={m.label}
+              className="shrink-0 px-0.5 rounded-sm border border-outline-variant text-[8px] leading-[11px] font-mono font-bold text-on-surface-variant"
+              title={m.title}
+              data-testid="col-key-mark"
+            >
+              {m.label}
+            </span>
+          ))}
         </div>
         {editType ? (
           <InlineInput
@@ -516,6 +541,17 @@ function EntityNodeImpl({ data }: NodeProps<EntityFlowNode>) {
                 <div className="px-3 py-1.5 text-[11px] font-mono text-outline italic">{t("node.noColumns")}</div>
               )}
             </div>
+            {(entity.checks ?? []).some((c) => c.expression.trim()) && (
+              <div className="border-t border-node-border px-3 py-1 flex flex-col gap-0.5" data-testid="entity-checks">
+                {(entity.checks ?? [])
+                  .filter((c) => c.expression.trim())
+                  .map((c) => (
+                    <div key={c.id} className="font-mono text-[10px] text-on-surface-variant truncate max-w-[260px]" title={c.name || c.expression}>
+                      <span className="font-bold">CHECK</span> {c.expression}
+                    </div>
+                  ))}
+              </div>
+            )}
             {groups.map(renderGroup)}
           </>
         )}

@@ -446,7 +446,7 @@
   "lint.uniqueSameAsPk": "UNIQUE ({name})가 기본키와 같은 컬럼이라 필요하지 않습니다.",
   "lint.emptyCheck": "식이 비어 있는 CHECK 제약이 있습니다.",
   "lint.emptyIndex": "컬럼이 없는 인덱스가 있습니다.",
-  "lint.indexLongType": "{name}({type}) 컬럼이 인덱스나 UNIQUE에 들어 있습니다. MySQL은 TEXT/BLOB에 길이 지정이 필요하고 JSON은 직접 인덱싱할 수 없습니다.",
+  "lint.indexLongType": "{name}({type}) 컬럼이 인덱스나 UNIQUE에 들어 있습니다. MySQL은 TEXT/BLOB에 접두 길이가 필요하고(인덱스 컬럼의 길이 칸), JSON은 직접 인덱싱할 수 없습니다.",
   "entity.schema": "스키마",
   "entity.schemaPlaceholder": "비워 두면 기본 스키마",
   "constraint.section": "제약 · 인덱스",
@@ -464,5 +464,7 @@
   "constraint.desc": "내림차순",
   "constraint.remove": "삭제",
   "constraint.moveUp": "앞으로",
-  "constraint.removeColumn": "컬럼 빼기"
+  "constraint.removeColumn": "컬럼 빼기",
+  "constraint.prefix": "길이",
+  "constraint.prefixHint": "MySQL 접두 길이: TEXT/BLOB 컬럼은 앞 몇 글자로 인덱싱할지 정해야 합니다. PostgreSQL에서는 쓰지 않습니다."
 }

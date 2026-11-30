@@ -36,6 +36,23 @@ function ColumnPicker({
       {items.map((it, i) => (
         <span key={it.columnId} className="flex items-center gap-0.5 pl-1.5 pr-0.5 py-0.5 rounded border border-outline-variant text-[11px] font-mono text-on-surface">
           {nameOf(it.columnId)}
+          {withOrder && ["TEXT", "BLOB", "VARCHAR", "CHAR"].includes(entity.columns.find((c) => c.id === it.columnId)?.type ?? "") && (
+            <input
+              type="number"
+              min={1}
+              max={3072}
+              className="w-10 bg-transparent border-b border-outline-variant text-[10px] text-center focus:outline-none focus:border-primary"
+              placeholder={t("constraint.prefix")}
+              title={t("constraint.prefixHint")}
+              disabled={readOnly}
+              value={it.length ?? ""}
+              data-testid="index-prefix"
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                onChange(items.map((x, j) => (j === i ? { ...x, length: Number.isInteger(n) && n > 0 ? n : undefined } : x)));
+              }}
+            />
+          )}
           {withOrder && (
             <button
               className={`px-1 rounded text-[10px] cursor-pointer ${it.desc ? "text-primary" : "text-outline"}`}

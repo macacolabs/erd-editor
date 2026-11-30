@@ -142,4 +142,15 @@ assert.throws(() => mysql(`${mSql}\nINSERT INTO erd_core.users VALUES (1); INSER
 assert.throws(() => mysql(`${mSql}\nINSERT INTO erd_sales.order_line VALUES (1, 100, 1, 1, 'A', 9);`), /foreign key constraint fails/, "FK across schemas");
 mysql(reset);
 
+// TEXT index with a prefix length
+{
+  let t: any = applyOp(m, "updateColumn", ["l", "l5", { type: "TEXT" }]);
+  t = applyOp(t, "updateEntity", ["l", { uniques: [], indexes: [{ id: "i1", columns: [{ columnId: "l5", length: 12 }] }] }]);
+  const out = mysql(`${reset}
+${ddl(t.entities, t.relationships)}
+SELECT sub_part FROM information_schema.statistics WHERE table_schema = 'erd_sales' AND index_name LIKE 'ix%';
+${reset}`);
+  assert.equal(out, "12");
+}
+
 console.log("mysql execution tests: all passed");
