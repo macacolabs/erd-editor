@@ -17,8 +17,11 @@ const log = (msg: string) => console.log(`[erd] ${msg}`);
 
 const db = await openDb();
 log(`database: ${db.kind}`);
-const history = createHistory(db, undefined, log);
+// version list changes are announced to the diagram's room ({type: "versions"})
+let notifyVersions: (id: number) => void = () => {};
+const history = createHistory(db, undefined, log, (id) => notifyVersions(id));
 const collab = createCollab(db, log, { onSaved: (id, version, data) => history.autoCheckpoint(id, version, data) });
+notifyVersions = (id) => collab.notify(id, { type: "versions" });
 const api = createApi(db, collab, log, history);
 // trash retention: once at start, then daily
 void history.purgeTrash().catch((e: Error) => log(`trash purge failed: ${e.message}`));

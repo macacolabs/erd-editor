@@ -105,6 +105,7 @@ Server → client
 - `{type:"op", opId, op, args, version, from}` — someone else's op (`from` = clientId, `"server"` for REST saves).
   Versions arrive strictly in order; a gap means the client must reconnect (`init` again).
 - `{type:"presence", participants}` — on join/leave and when someone's `focus` changes.
+- `{type:"versions"}` — a version of this diagram was stored (autosave, manual, restore): refresh the history list.
 - `{type:"error", code, message}` — `forbidden` (access lost; the socket is closed), `unsupported`.
 
 `doc` is `{entities, relationships, nodePositions, memos}` (the editor store shape). Ops and their args are listed in

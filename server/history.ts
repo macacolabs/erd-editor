@@ -38,7 +38,13 @@ export interface History {
   readonly policy: HistoryPolicy;
 }
 
-export function createHistory(db: Db, policy = historyPolicy(), log: (msg: string) => void = () => {}): History {
+export function createHistory(
+  db: Db,
+  policy = historyPolicy(),
+  log: (msg: string) => void = () => {},
+  /** called after a version was stored (rooms tell their clients to refresh the list) */
+  onStored: (id: number) => void = () => {},
+): History {
   async function prune(id: number) {
     await db.query(
       `DELETE FROM diagram_versions WHERE diagram_id = $1 AND id NOT IN (
@@ -57,6 +63,7 @@ export function createHistory(db: Db, policy = historyPolicy(), log: (msg: strin
       [id, version, JSON.stringify(data), reason, userId, label],
     );
     await prune(id);
+    onStored(id);
     return row.id;
   };
   return {

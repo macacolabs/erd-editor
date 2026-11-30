@@ -27,6 +27,7 @@ type ServerFrame =
   | { type: "ack"; opId: string; version: number; dup?: boolean }
   | { type: "nack"; opId: string; code: string; reason?: string }
   | { type: "presence"; participants: Participant[] }
+  | { type: "versions" }
   | { type: "error"; code: string; message?: string };
 
 type ClientFrame =
@@ -267,6 +268,8 @@ interface CollabState {
   /** server document version this client is in sync with */
   version: number;
   notice: CollabNotice | null;
+  /** bumped when the server stored a new version of this diagram (history list refresh) */
+  versionsTick: number;
   conflict: CollabConflict | null;
   /** Put this user's value back (a normal edit, so it is undoable and synced). */
   keepMine: () => void;
@@ -381,6 +384,9 @@ export const useCollabStore = create<CollabState>((set, get) => {
       case "presence":
         set({ participants: f.participants ?? [] });
         break;
+      case "versions":
+        set({ versionsTick: get().versionsTick + 1 });
+        break;
       case "error":
         if (f.code === "forbidden") {
           fatal = true;
@@ -404,6 +410,7 @@ export const useCollabStore = create<CollabState>((set, get) => {
     pendingCount: 0,
     version: 0,
     notice: null,
+    versionsTick: 0,
     conflict: null,
     keepMine: () => {
       const c = get().conflict;

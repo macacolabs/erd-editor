@@ -25,6 +25,8 @@ function Versions({ diagramId }: { diagramId: number }) {
   const t = useT();
   const fmt = useFormat();
   const version = useCollabStore((s) => s.version);
+  // the server announces new versions (autosave, someone's manual save, a restore) to the room
+  const tick = useCollabStore((s) => s.versionsTick);
   const [list, setList] = useState<DiagramVersion[] | null>(null);
   const [busy, setBusy] = useState(false);
   const reload = useCallback(() => {
@@ -33,7 +35,7 @@ function Versions({ diagramId }: { diagramId: number }) {
       .then(setList)
       .catch(() => setList([]));
   }, [diagramId]);
-  useEffect(reload, [reload]);
+  useEffect(reload, [reload, tick]);
 
   const saveNow = async () => {
     const label = await promptDialog({ title: t("history.saveTitle"), message: t("history.savePrompt"), defaultValue: "" });

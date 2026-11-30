@@ -84,6 +84,8 @@ export interface Collab {
   closeRoom(id: number, reason?: string): void;
   /** re-check every connection's session and access; drops the ones that lost it. Returns how many. */
   revalidate(): Promise<number>;
+  /** send a frame to everyone in an open room */
+  notify(id: number, frame: unknown): void;
   /** drop connections that match (revoked share, ended session) */
   dropClients(match: (c: { diagramId: number; userId: number; shareId: number | null; sessionHash: string | null }) => boolean, reason: string): number;
   shutdown(): Promise<void>;
@@ -451,6 +453,10 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       if (!room) return;
       for (const c of [...room.clients]) kick(room, c, "forbidden", reason, 4404);
       dropRoom(room);
+    },
+    notify(id, frame) {
+      const room = open.get(id);
+      if (room) broadcast(room, frame);
     },
     async revalidate() {
       let n = 0;
