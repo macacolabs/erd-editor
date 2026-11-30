@@ -47,6 +47,8 @@ export interface CollabOptions {
   saveDelayMs?: number;
   /** ops kept in `diagram_ops` behind the saved snapshot (duplicate detection across restarts) */
   keepOps?: number;
+  /** called after a snapshot write (version history hooks in here) */
+  onSaved?: (id: number, version: number, data: unknown) => void | Promise<void>;
 }
 
 const MAX_FRAME = 8 * 1024 * 1024;
@@ -150,11 +152,13 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
     room.saveTimer = null;
     if (room.savedVersion >= room.version) return;
     const version = room.version;
-    const data = JSON.stringify(toFile(room.doc as unknown as EditorDoc));
+    const file = toFile(room.doc as unknown as EditorDoc);
+    const data = JSON.stringify(file);
     try {
       await db.query(`UPDATE diagrams SET data = $2, version = $3, updated_at = now() WHERE id = $1 AND version <= $3`, [room.id, data, version]);
       room.savedVersion = Math.max(room.savedVersion, version);
       await db.query(`DELETE FROM diagram_ops WHERE diagram_id = $1 AND version <= $2`, [room.id, version - keepOps]);
+      if (opts.onSaved) await opts.onSaved(room.id, version, file);
     } catch (e) {
       log(`collab: snapshot save failed for diagram ${room.id} at v${version}: ${(e as Error).message}`);
       // the ops are still in the log; try again later

@@ -44,6 +44,20 @@ export interface DiagramFull extends DiagramMeta {
   /** server document version (see docs/collab-protocol.md) */
   version: number;
 }
+export type VersionReason = "auto" | "manual" | "before_restore" | "restore";
+export interface DiagramVersion {
+  id: number;
+  version: number;
+  reason: VersionReason;
+  label: string | null;
+  created_at: string;
+  username: string | null;
+  entity_count: number;
+}
+export interface TrashedDiagram extends DiagramMeta {
+  deleted_at: string;
+  purge_at: string;
+}
 export type ShareRole = "viewer" | "editor";
 export type CollabRole = "owner" | ShareRole;
 export interface ShareLink {
@@ -92,7 +106,15 @@ export const api = {
     ),
   renameDiagram: (id: number, name: string) =>
     request<Pick<DiagramMeta, "id" | "name" | "updated_at">>(`/api/diagrams/${id}`, json("PATCH", { name })),
+  /** moves the diagram to the trash */
   deleteDiagram: (id: number) => request<Ok>(`/api/diagrams/${id}`, json("DELETE")),
+  listVersions: (id: number) => request<DiagramVersion[]>(`/api/diagrams/${id}/versions`),
+  createVersion: (id: number, label?: string) => request<DiagramVersion>(`/api/diagrams/${id}/versions`, json("POST", { label })),
+  restoreVersion: (id: number, versionId: number) =>
+    request<{ version: number }>(`/api/diagrams/${id}/versions/${versionId}/restore`, json("POST")),
+  listTrash: () => request<TrashedDiagram[]>("/api/trash"),
+  restoreFromTrash: (id: number) => request<DiagramMeta>(`/api/trash/${id}/restore`, json("POST")),
+  purgeFromTrash: (id: number) => request<Ok>(`/api/trash/${id}`, json("DELETE")),
   listMcpTokens: () => request<McpToken[]>("/api/mcp-tokens"),
   createMcpToken: (label?: string) => request<IssuedMcpToken>("/api/mcp-tokens", json("POST", { label })),
   deleteMcpToken: (id: number) => request<Ok>(`/api/mcp-tokens/${id}`, json("DELETE")),
@@ -113,6 +135,8 @@ const ERROR_KEYS: Record<string, string> = {
   login_required: "error.loginRequired",
   invalid_or_revoked_share: "error.invalidShare",
   invalid_token: "error.invalidToken",
+  version_conflict: "diagram.versionConflict",
+  too_many_attempts: "error.tooManyAttempts",
   Unauthorized: "error.unauthorized",
   unauthorized: "error.unauthorized", // the local server's 401 code
 };

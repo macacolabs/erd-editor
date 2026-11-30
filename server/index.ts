@@ -7,6 +7,7 @@ import next from "next";
 import { openDb } from "./db.ts";
 import { createCollab } from "./collab.ts";
 import { createApi } from "./api.ts";
+import { createHistory } from "./history.ts";
 
 const dev = process.env.NODE_ENV !== "production" && !process.argv.includes("--production");
 if (!dev) Object.assign(process.env, { NODE_ENV: "production" });
@@ -16,8 +17,12 @@ const log = (msg: string) => console.log(`[erd] ${msg}`);
 
 const db = await openDb();
 log(`database: ${db.kind}`);
-const collab = createCollab(db, log);
-const api = createApi(db, collab, log);
+const history = createHistory(db, undefined, log);
+const collab = createCollab(db, log, { onSaved: (id, version, data) => history.autoCheckpoint(id, version, data) });
+const api = createApi(db, collab, log, history);
+// trash retention: once at start, then daily
+void history.purgeTrash().catch((e: Error) => log(`trash purge failed: ${e.message}`));
+setInterval(() => void history.purgeTrash().catch(() => {}), 24 * 3600 * 1000).unref();
 
 // Next.js otherwise attaches its own "upgrade" listener to the real server on the first request, which would
 // also see (and end) /ws/diagram sockets and double-handle HMR. Give it a decoy so upgrades are routed only below.

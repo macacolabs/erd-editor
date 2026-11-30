@@ -141,6 +141,11 @@ CREATE INDEX IF NOT EXISTS diagram_versions_idx ON diagram_versions(diagram_id, 
     name: "share link expiry",
     sql: `ALTER TABLE diagram_shares ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`,
   },
+  {
+    id: 4,
+    name: "version labels",
+    sql: `ALTER TABLE diagram_versions ADD COLUMN IF NOT EXISTS label TEXT`,
+  },
 ];
 
 async function migrate(db: Db) {

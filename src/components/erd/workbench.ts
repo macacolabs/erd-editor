@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-export type SideView = "explorer" | "samples" | "collab";
+export type SideView = "explorer" | "samples" | "collab" | "history";
 export type PanelTab = "problems" | "sql";
 
 interface WorkbenchState {

@@ -131,6 +131,7 @@ export function ActivityBar() {
       label: t("activity.collab"),
       badge: collabStatus === "live" ? participantCount : undefined,
     },
+    { view: "history", icon: "history", label: t("activity.history") },
   ];
 
   return (

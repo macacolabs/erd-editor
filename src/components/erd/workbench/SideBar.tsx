@@ -9,6 +9,7 @@ import { useT } from "../i18n";
 import { useWorkbenchStore } from "../workbench";
 import { participantColor } from "./participants";
 import { useCanvasActions } from "../canvas-actions";
+import { HistoryView } from "./HistoryView";
 
 const SAMPLE_ICONS: Record<SampleKey, string> = { payment: "payments", membership: "account_tree", library: "local_library" };
 
@@ -338,7 +339,14 @@ function Collaboration() {
 export function SideBar() {
   const t = useT();
   const view = useWorkbenchStore((s) => s.sideView);
-  const title = view === "explorer" ? t("activity.explorer") : view === "samples" ? t("activity.samples") : t("activity.collab");
+  const title =
+    view === "explorer"
+      ? t("activity.explorer")
+      : view === "samples"
+        ? t("activity.samples")
+        : view === "history"
+          ? t("activity.history")
+          : t("activity.collab");
   return (
     <aside
       data-testid="sidebar"
@@ -349,7 +357,7 @@ export function SideBar() {
         {title}
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
-        {view === "explorer" ? <Explorer /> : view === "samples" ? <Samples /> : <Collaboration />}
+        {view === "explorer" ? <Explorer /> : view === "samples" ? <Samples /> : view === "history" ? <HistoryView /> : <Collaboration />}
       </div>
     </aside>
   );
