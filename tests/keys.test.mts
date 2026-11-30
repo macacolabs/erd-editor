@@ -82,7 +82,7 @@ for (const [op, args] of ops) {
 }
 assert.equal(S.docKey(a), S.docKey(b));
 const step = S.diffDocs(doc, a);
-assert.ok(step.some((e: any) => e.id === "i") && step.some((e: any) => e.id === "n"), "children are in the undo step");
+assert.ok(step.some((e: any) => (e.parent ?? e.id) === "i") && step.some((e: any) => (e.parent ?? e.id) === "n"), "children are in the undo step");
 assert.equal(S.docKey(S.applyPatch(a, S.invertPatch(step)).doc), S.docKey(doc));
 
 console.log("key propagation tests: all passed");

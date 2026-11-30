@@ -281,13 +281,29 @@ const anyId = (doc: Doc, x: string) =>
   doc.memos.some((m) => m.id === x);
 
 const ids = list(id, 64);
-const checkRecord: Record<PatchEntry["k"], V> = { e: checkEntity, r: checkRelationship, m: checkMemo, p: checkPosition };
+const { columns: _entityColumns, ...entityOwnFields } = entityFields;
+void _entityColumns;
+const checkEntityFields = shape(entityOwnFields, ["id", "name"]);
+const checkRecord: Record<PatchEntry["k"], V> = {
+  e: checkEntity,
+  ef: checkEntityFields,
+  c: checkColumn,
+  co: ids2(5000),
+  r: checkRelationship,
+  m: checkMemo,
+  p: checkPosition,
+};
+function ids2(max: number): V {
+  return list(id, max);
+}
+const KINDS = new Set(["e", "ef", "c", "co", "r", "m", "p"]);
 const patchEntry = (v: unknown, p: string) => {
   if (!isObj(v)) return fail(p, "object");
-  if (v.k !== "e" && v.k !== "r" && v.k !== "m" && v.k !== "p") return fail(`${p}.k`, "value");
-  const k = v.k;
+  if (typeof v.k !== "string" || !KINDS.has(v.k)) return fail(`${p}.k`, "value");
+  const k = v.k as PatchEntry["k"];
   return (
     id(v.id, `${p}.id`) ??
+    (k === "c" ? id(v.parent, `${p}.parent`) : v.parent === undefined ? null : fail(`${p}.parent`, "not allowed")) ??
     opt(checkRecord[k])(v.from, `${p}.from`) ??
     opt(checkRecord[k])(v.to, `${p}.to`) ??
     opt(num)(v.at, `${p}.at`) ??

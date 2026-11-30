@@ -109,7 +109,8 @@ Server → client
 
 `doc` is `{entities, relationships, nodePositions, memos}` (the editor store shape). Ops and their args are listed in
 `src/components/erd/ops.ts` and validated by `src/components/erd/validate.ts` on the server before they are applied.
-The `patch` op replaces whole records (`{k: "e"|"r"|"m"|"p", id, from, to}`); an entry whose record no longer equals
+The `patch` op replaces records `{k, id, parent?, from, to, at?}`: `e` entity, `ef` entity fields without columns,
+`c` one column (`parent` = entity id), `co` column order, `r` relationship, `m` memo, `p` position. An entry whose record no longer equals
 `from` is skipped unless `force` (used for undo / redo, so undo never overwrites someone else's newer change).
 
 Client sync (`src/components/erd/sync-engine.ts`):
