@@ -9,7 +9,7 @@ const { validateOp } = await import(`${root}/src/components/erd/validate.ts`);
 
 const col = (id: string, name: string, o: any = {}) => ({ id, name, logicalName: "", type: "INT", size: "", isPK: false, isFK: false, isNN: false, isUnique: false, ...o });
 const empty = { entities: [], relationships: [], nodePositions: {}, memos: [] };
-let base: any = D.addEntity(empty, { id: "e", name: "orders", columns: [col("a", "id", { isPK: true }), col("b", "status"), col("c", "amount")] }).doc;
+const base: any = D.addEntity(empty, { id: "e", name: "orders", columns: [col("a", "id", { isPK: true }), col("b", "status"), col("c", "amount")] }).doc;
 const E = (d: any) => d.entities[0];
 const C = (d: any, id: string) => E(d).columns.find((x: any) => x.id === id);
 /** my action (returns the undo step) */
