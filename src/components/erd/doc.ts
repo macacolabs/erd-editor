@@ -1,0 +1,672 @@
+// Pure document operations.
+import type {
+  Anchor,
+  Column,
+  DiagramFile,
+  Doc,
+  Entity,
+  Memo,
+  MidOffset,
+  NodePositions,
+  Position,
+  Relationship,
+  RelationshipEnds,
+  RelationshipSides,
+  RelationshipType,
+  Subtype,
+  SubtypeGroup,
+} from "./types";
+
+export const COLUMN_TYPES = [
+  "VARCHAR",
+  "INT",
+  "BIGINT",
+  "BOOLEAN",
+  "TEXT",
+  "DATE",
+  "DATETIME",
+  "TIMESTAMP",
+  "DECIMAL",
+  "FLOAT",
+  "CHAR",
+  "SMALLINT",
+  "TINYINT",
+  "UUID",
+  "JSON",
+  "BLOB",
+] as const;
+
+export const MEMO_COLORS = ["#fef08a", "#bbf7d0", "#bae6fd", "#fecaca", "#e9d5ff", "#fed7aa"];
+
+export const ENTITY_COLORS = [
+  "#3b82f6",
+  "#8b5cf6",
+  "#ec4899",
+  "#f59e0b",
+  "#10b981",
+  "#06b6d4",
+  "#f97316",
+  "#84cc16",
+  "#6366f1",
+  "#14b8a6",
+  "#e11d48",
+  "#a855f7",
+];
+
+const IDENTIFYING_TYPES: RelationshipType[] = [
+  "ONE_TO_MANY_IDENTIFYING",
+  "ONE_TO_MANY_IDENTIFYING_SOLID",
+  "ONE_TO_ONE_IDENTIFYING",
+  "ONE_TO_ONE_IDENTIFYING_SOLID",
+];
+
+export const genId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+export function sidesFromType(type: RelationshipType): RelationshipSides {
+  return {
+    childCardinality: type.startsWith("ONE_TO_MANY") ? "many" : "one",
+    identifying: IDENTIFYING_TYPES.includes(type),
+    parentOptional: !type.endsWith("_IDENTIFYING_SOLID"),
+    childOptional: type.endsWith("_OPTIONAL"),
+  };
+}
+
+export function relationshipSides(rel: Relationship): RelationshipSides {
+  const d = sidesFromType(rel.type);
+  return {
+    parentOptional: rel.parentOptional ?? d.parentOptional,
+    childOptional: rel.childOptional ?? d.childOptional,
+    childCardinality: rel.childCardinality ?? d.childCardinality,
+    identifying: rel.identifying ?? d.identifying,
+  };
+}
+
+export function typeFromSides(s: RelationshipSides): RelationshipType {
+  const card = s.childCardinality === "many" ? "ONE_TO_MANY" : "ONE_TO_ONE";
+  const kind = s.childOptional
+    ? "OPTIONAL"
+    : s.identifying
+      ? s.parentOptional
+        ? "IDENTIFYING"
+        : "IDENTIFYING_SOLID"
+      : "NON_IDENTIFYING";
+  return `${card}_${kind}` as RelationshipType;
+}
+
+function fkFlagsFromSides(s: RelationshipSides) {
+  return { isPK: s.identifying, isNN: !s.childOptional };
+}
+
+function withSides(rel: Relationship, patch: Partial<RelationshipSides>): Relationship {
+  const s = { ...relationshipSides(rel), ...patch };
+  if (s.childOptional) s.identifying = false;
+  return {
+    ...rel,
+    parentOptional: s.parentOptional,
+    childOptional: s.childOptional,
+    childCardinality: s.childCardinality,
+    identifying: s.identifying,
+    type: typeFromSides(s),
+  };
+}
+
+export function isIdentifyingType(t: RelationshipType) {
+  return IDENTIFYING_TYPES.includes(t);
+}
+
+function isOptionalType(t: RelationshipType) {
+  return t === "ONE_TO_MANY_OPTIONAL" || t === "ONE_TO_ONE_OPTIONAL";
+}
+
+function fkFlagsFromType(t: RelationshipType) {
+  return { isPK: isIdentifyingType(t), isNN: !isOptionalType(t) };
+}
+
+const EMPTY_COLUMN = {
+  logicalName: "",
+  type: "",
+  size: "",
+  isPK: false,
+  isFK: false,
+  isNN: false,
+  isUnique: false,
+};
+
+function buildFkColumns(
+  parent: Entity,
+  parentId: string,
+  flags: { isPK: boolean; isNN: boolean },
+  prefix = "",
+  ids?: string[],
+): Column[] {
+  return parent.columns
+    .filter((c) => c.isPK)
+    .map((c, i) => ({
+      id: ids?.[i] ?? genId(),
+      name: prefix + c.name,
+      logicalName: c.logicalName ?? "",
+      type: c.type,
+      size: c.size,
+      isPK: flags.isPK,
+      isFK: true,
+      isNN: flags.isNN,
+      isUnique: false,
+      refEntityId: parentId,
+      refColumnId: c.id,
+    }));
+}
+
+// ---- subtype-aware column access ----
+
+/** Apply `fn` to every subtype of an entity. */
+function mapSubtypes(e: Entity, fn: (s: Subtype) => Subtype): Entity {
+  if (!e.subtypeGroups?.length) return e;
+  return { ...e, subtypeGroups: e.subtypeGroups.map((g) => ({ ...g, subtypes: g.subtypes.map(fn) })) };
+}
+
+export function findSubtype(e: Entity, subtypeId: string | undefined): Subtype | undefined {
+  if (!subtypeId) return undefined;
+  for (const g of e.subtypeGroups ?? []) {
+    const s = g.subtypes.find((x) => x.id === subtypeId);
+    if (s) return s;
+  }
+  return undefined;
+}
+
+/** All subtype ids nested in an entity. */
+export function subtypeIdsOf(e: Entity): string[] {
+  return (e.subtypeGroups ?? []).flatMap((g) => g.subtypes.map((s) => s.id));
+}
+
+/** Edit the columns that receive a relationship's FKs: the target subtype's, or the entity's own. */
+function editChildColumns(e: Entity, subtypeId: string | undefined, fn: (cols: Column[]) => Column[]): Entity {
+  if (!subtypeId) return { ...e, columns: fn(e.columns) };
+  return mapSubtypes(e, (s) => (s.id === subtypeId ? { ...s, columns: fn(s.columns) } : s));
+}
+
+/** Drop FK columns that point at `refEntityId`, in the entity and all of its subtypes. */
+function dropFksTo(e: Entity, refEntityId: string): Entity {
+  const keep = (cols: Column[]) => cols.filter((c) => !(c.isFK && c.refEntityId === refEntityId));
+  const own = keep(e.columns);
+  const next = own.length === e.columns.length ? e : { ...e, columns: own };
+  return mapSubtypes(next, (s) => {
+    const cols = keep(s.columns);
+    return cols.length === s.columns.length ? s : { ...s, columns: cols };
+  });
+}
+
+function nextEntityPosition(doc: Doc): Position {
+  const n = doc.entities.length + 1;
+  const col = (n - 1) % 4;
+  const row = Math.floor((n - 1) / 4);
+  const pos = doc.entities.map((e) => doc.nodePositions[e.id]).filter((p): p is Position => !!p);
+  const minX = pos.length ? Math.min(...pos.map((p) => p.x)) : 80;
+  const minY = pos.length ? Math.min(...pos.map((p) => p.y)) : 80;
+  return { x: minX + col * 260, y: minY + row * 200 };
+}
+
+export function defaultIdColumn(id = genId()): Column {
+  return { id, name: "id", type: "INT", size: "", isPK: true, isFK: false, isNN: true, isUnique: true };
+}
+
+export interface AddEntityOpts {
+  id?: string;
+  name?: string;
+  logicalName?: string;
+  description?: string;
+  color?: string;
+  columns?: Column[];
+  withDefaultId?: boolean;
+  position?: Position;
+}
+
+export function addEntity(doc: Doc, o: AddEntityOpts = {}) {
+  const id = o.id ?? genId();
+  const n = doc.entities.length + 1;
+  const withId = o.withDefaultId ?? true;
+  const entity: Entity = {
+    id,
+    name: o.name ?? `Entity${n}`,
+    logicalName: o.logicalName ?? "",
+    description: o.description ?? "",
+    color: o.color ?? "#3b82f6",
+    columns: o.columns ?? (withId ? [defaultIdColumn()] : []),
+  };
+  const position = o.position ?? nextEntityPosition(doc);
+  return {
+    doc: { ...doc, entities: [...doc.entities, entity], nodePositions: { ...doc.nodePositions, [id]: position } },
+    entityId: id,
+  };
+}
+
+export function updateEntity(doc: Doc, id: string, patch: Partial<Entity>): Doc {
+  return { ...doc, entities: doc.entities.map((e) => (e.id === id ? { ...e, ...patch } : e)) };
+}
+
+export function deleteEntity(doc: Doc, id: string): Doc {
+  return {
+    ...doc,
+    entities: doc.entities.filter((e) => e.id !== id).map((e) => dropFksTo(e, id)),
+    relationships: normalizeArcs(doc.relationships.filter((r) => r.sourceId !== id && r.targetId !== id)),
+  };
+}
+
+export function addColumn(doc: Doc, entityId: string, o: Partial<Column> = {}) {
+  const col: Column = { ...EMPTY_COLUMN, name: "column", ...o, id: o.id ?? genId() };
+  return {
+    doc: {
+      ...doc,
+      entities: doc.entities.map((e) => (e.id === entityId ? { ...e, columns: [...e.columns, col] } : e)),
+    },
+    columnId: col.id,
+  };
+}
+
+export function updateColumn(doc: Doc, entityId: string, columnId: string, patch: Partial<Column>): Doc {
+  return {
+    ...doc,
+    entities: doc.entities.map((e) =>
+      e.id === entityId ? { ...e, columns: e.columns.map((c) => (c.id === columnId ? { ...c, ...patch } : c)) } : e,
+    ),
+  };
+}
+
+export function deleteColumn(doc: Doc, entityId: string, columnId: string): Doc {
+  return {
+    ...doc,
+    entities: doc.entities.map((e) =>
+      e.id === entityId ? { ...e, columns: e.columns.filter((c) => c.id !== columnId) } : e,
+    ),
+  };
+}
+
+export function moveColumn(doc: Doc, entityId: string, from: number, to: number): Doc {
+  return {
+    ...doc,
+    entities: doc.entities.map((e) => {
+      if (e.id !== entityId) return e;
+      const cols = [...e.columns];
+      const [c] = cols.splice(from, 1);
+      cols.splice(to, 0, c);
+      return { ...e, columns: cols };
+    }),
+  };
+}
+
+export function addRelationship(
+  doc: Doc,
+  sourceId: string,
+  targetId: string,
+  type: RelationshipType,
+  sidesPatch?: Partial<RelationshipSides>,
+  ids?: { relationshipId?: string; fkColumnIds?: string[] },
+  ends: RelationshipEnds = {},
+) {
+  const parent = doc.entities.find((e) => e.id === sourceId);
+  const child = doc.entities.find((e) => e.id === targetId);
+  const none = { doc, relationshipId: null as string | null, fkColumnsAdded: [] as Column[] };
+  if (!parent || !child) return none;
+  if (ends.sourceSubtypeId && !findSubtype(parent, ends.sourceSubtypeId)) return none;
+  if (ends.targetSubtypeId && !findSubtype(child, ends.targetSubtypeId)) return none;
+  const sides = { ...sidesFromType(type), ...sidesPatch };
+  const self = sourceId === targetId;
+  // A subtype shares its supertype's identifier, so the FK always references the supertype's PK.
+  const fks = buildFkColumns(parent, sourceId, fkFlagsFromSides(sides), self ? "parent_" : "", ids?.fkColumnIds);
+  const names = new Set(fks.map((c) => c.name));
+  const id = ids?.relationshipId ?? genId();
+  const rel: Relationship = {
+    id,
+    sourceId,
+    targetId,
+    type: typeFromSides(sides),
+    parentOptional: sides.parentOptional,
+    childOptional: sides.childOptional,
+    childCardinality: sides.childCardinality,
+    identifying: sides.identifying,
+    ...(ends.sourceSubtypeId ? { sourceSubtypeId: ends.sourceSubtypeId } : {}),
+    ...(ends.targetSubtypeId ? { targetSubtypeId: ends.targetSubtypeId } : {}),
+  };
+  return {
+    doc: {
+      ...doc,
+      entities: doc.entities.map((e) => {
+        if (e.id !== targetId) return e;
+        return editChildColumns(e, ends.targetSubtypeId, (cols) => [
+          ...cols.filter((c) => !names.has(c.name) || (c.isFK && c.refEntityId !== sourceId)),
+          ...fks,
+        ]);
+      }),
+      relationships: [...doc.relationships, rel],
+    },
+    relationshipId: id as string | null,
+    fkColumnsAdded: fks,
+  };
+}
+
+function syncChildFks(
+  doc: Doc,
+  rel: Relationship,
+  parent: Entity,
+  flags: { isPK: boolean; isNN: boolean },
+  fkColumnIds?: string[],
+) {
+  return doc.entities.map((e) => {
+    if (e.id !== rel.targetId) return e;
+    return editChildColumns(e, rel.targetSubtypeId, (cols) => {
+      if (cols.some((c) => c.isFK && c.refEntityId === rel.sourceId))
+        return cols.map((c) => (c.isFK && c.refEntityId === rel.sourceId ? { ...c, isPK: flags.isPK, isNN: flags.isNN } : c));
+      const fks = buildFkColumns(parent, rel.sourceId, flags, "", fkColumnIds);
+      const names = new Set(fks.map((c) => c.name));
+      return [...cols.filter((c) => !names.has(c.name) || (c.isFK && c.refEntityId !== rel.sourceId)), ...fks];
+    });
+  });
+}
+
+/** `fkColumnIds`: ids for FK columns created when the child has none yet (keeps remote replays identical). */
+export function updateRelationshipType(doc: Doc, relId: string, type: RelationshipType, fkColumnIds?: string[]) {
+  const rel = doc.relationships.find((r) => r.id === relId);
+  if (!rel || rel.type === type) return { doc, changed: false };
+  const parent = doc.entities.find((e) => e.id === rel.sourceId);
+  if (!parent) return { doc, changed: false };
+  const entities = syncChildFks(doc, rel, parent, fkFlagsFromType(type), fkColumnIds);
+  return {
+    doc: { ...doc, entities, relationships: doc.relationships.map((r) => (r.id === relId ? { ...r, type } : r)) },
+    changed: true,
+  };
+}
+
+export function updateRelationshipSides(
+  doc: Doc,
+  relId: string,
+  patch: Partial<RelationshipSides>,
+  fkColumnIds?: string[],
+) {
+  const rel = doc.relationships.find((r) => r.id === relId);
+  if (!rel) return { doc, changed: false };
+  const parent = doc.entities.find((e) => e.id === rel.sourceId);
+  if (!parent) return { doc, changed: false };
+  const next = withSides(rel, patch);
+  const entities = syncChildFks(doc, rel, parent, fkFlagsFromSides(relationshipSides(next)), fkColumnIds);
+  return {
+    doc: { ...doc, entities, relationships: doc.relationships.map((r) => (r.id === relId ? next : r)) },
+    changed: true,
+  };
+}
+
+export function updateRelationshipAnchor(doc: Doc, relId: string, end: "source" | "target", anchor: Anchor | null): Doc {
+  return {
+    ...doc,
+    relationships: doc.relationships.map((r) => {
+      if (r.id !== relId) return r;
+      const n = { ...r };
+      if (end === "source") {
+        if (anchor) n.sourceAnchor = anchor;
+        else delete n.sourceAnchor;
+      } else if (anchor) n.targetAnchor = anchor;
+      else delete n.targetAnchor;
+      return n;
+    }),
+  };
+}
+
+export function updateRelationshipMidOffset(doc: Doc, relId: string, mid: MidOffset | null): Doc {
+  return {
+    ...doc,
+    relationships: doc.relationships.map((r) => {
+      if (r.id !== relId) return r;
+      const n = { ...r };
+      if (mid) n.midOffset = mid;
+      else delete n.midOffset;
+      return n;
+    }),
+  };
+}
+
+export function deleteRelationship(doc: Doc, relId: string) {
+  const rel = doc.relationships.find((r) => r.id === relId);
+  if (!rel) return { doc, removed: false };
+  // Two subtypes of one supertype may feed the same FK (exclusive relationships): keep it while another line still does.
+  const shared = doc.relationships.some(
+    (r) =>
+      r.id !== relId &&
+      r.sourceId === rel.sourceId &&
+      r.targetId === rel.targetId &&
+      (r.targetSubtypeId ?? "") === (rel.targetSubtypeId ?? ""),
+  );
+  return {
+    doc: {
+      ...doc,
+      entities: shared
+        ? doc.entities
+        : doc.entities.map((e) =>
+            e.id === rel.targetId
+              ? editChildColumns(e, rel.targetSubtypeId, (cols) =>
+                  cols.filter((c) => !(c.isFK && c.refEntityId === rel.sourceId)),
+                )
+              : e,
+          ),
+      relationships: normalizeArcs(doc.relationships.filter((r) => r.id !== relId)),
+    },
+    removed: true,
+  };
+}
+
+// ---- exclusive arcs (local extension) ----
+
+/** Drop arc ids that no longer join at least two relationships. */
+export function normalizeArcs(rels: Relationship[]): Relationship[] {
+  const count = new Map<string, number>();
+  for (const r of rels) if (r.exclusiveArcId) count.set(r.exclusiveArcId, (count.get(r.exclusiveArcId) ?? 0) + 1);
+  if ([...count.values()].every((n) => n >= 2)) return rels;
+  return rels.map((r) => {
+    if (!r.exclusiveArcId || (count.get(r.exclusiveArcId) ?? 0) >= 2) return r;
+    const { exclusiveArcId: _drop, ...rest } = r;
+    void _drop;
+    return rest;
+  });
+}
+
+/** Relationships that may share an exclusive arc with `rel`: other lines into the same child entity. */
+export function arcCandidates(rels: Relationship[], rel: Relationship): Relationship[] {
+  return rels.filter((r) => r.id !== rel.id && r.targetId === rel.targetId);
+}
+
+/**
+ * Make `relId` exclusive with exactly `partnerIds` (empty: take it out of its arc).
+ * Partners must end at the same child entity; others are ignored.
+ */
+export function setExclusiveArc(doc: Doc, relId: string, partnerIds: string[], newArcId = genId()): Doc {
+  const rel = doc.relationships.find((r) => r.id === relId);
+  if (!rel) return doc;
+  const valid = new Set(arcCandidates(doc.relationships, rel).map((r) => r.id));
+  const partners = partnerIds.filter((id) => valid.has(id));
+  const old = rel.exclusiveArcId;
+  const arcId = partners.length === 0 ? undefined : (old ?? newArcId);
+  const members = new Set(arcId ? [relId, ...partners] : []);
+  const rels = doc.relationships.map((r) => {
+    if (members.has(r.id)) return { ...r, exclusiveArcId: arcId };
+    if (r.id === relId || (old && r.exclusiveArcId === old)) {
+      const { exclusiveArcId: _drop, ...rest } = r;
+      void _drop;
+      return rest;
+    }
+    return r;
+  });
+  return { ...doc, relationships: normalizeArcs(rels) };
+}
+
+// ---- subtypes (local extension) ----
+
+function editEntity(doc: Doc, entityId: string, fn: (e: Entity) => Entity): Doc {
+  return { ...doc, entities: doc.entities.map((e) => (e.id === entityId ? fn(e) : e)) };
+}
+
+function editGroups(doc: Doc, entityId: string, fn: (gs: SubtypeGroup[]) => SubtypeGroup[]): Doc {
+  return editEntity(doc, entityId, (e) => ({ ...e, subtypeGroups: fn(e.subtypeGroups ?? []) }));
+}
+
+function editSubtype(doc: Doc, entityId: string, subtypeId: string, fn: (s: Subtype) => Subtype): Doc {
+  return editEntity(doc, entityId, (e) => mapSubtypes(e, (s) => (s.id === subtypeId ? fn(s) : s)));
+}
+
+/** Remove relationships attached to the given subtypes (and the FKs they created). */
+function dropSubtypeRelationships(doc: Doc, subtypeIds: string[]): Doc {
+  const gone = new Set(subtypeIds);
+  return doc.relationships
+    .filter((r) => (r.sourceSubtypeId && gone.has(r.sourceSubtypeId)) || (r.targetSubtypeId && gone.has(r.targetSubtypeId)))
+    .reduce((d, r) => deleteRelationship(d, r.id).doc, doc);
+}
+
+export function addSubtypeGroup(doc: Doc, entityId: string, o: { id?: string; name?: string; subtypeId?: string } = {}) {
+  const id = o.id ?? genId();
+  const group: SubtypeGroup = {
+    id,
+    name: o.name ?? "구분",
+    exclusive: true,
+    subtypes: [{ id: o.subtypeId ?? genId(), name: "Subtype1", logicalName: "", columns: [] }],
+  };
+  return { doc: editGroups(doc, entityId, (gs) => [...gs, group]), groupId: id };
+}
+
+export function updateSubtypeGroup(
+  doc: Doc,
+  entityId: string,
+  groupId: string,
+  patch: Partial<Pick<SubtypeGroup, "name" | "exclusive">>,
+): Doc {
+  return editGroups(doc, entityId, (gs) => gs.map((g) => (g.id === groupId ? { ...g, ...patch } : g)));
+}
+
+export function deleteSubtypeGroup(doc: Doc, entityId: string, groupId: string): Doc {
+  const group = doc.entities.find((e) => e.id === entityId)?.subtypeGroups?.find((g) => g.id === groupId);
+  if (!group) return doc;
+  const d = dropSubtypeRelationships(doc, group.subtypes.map((s) => s.id));
+  return editGroups(d, entityId, (gs) => gs.filter((g) => g.id !== groupId));
+}
+
+export function addSubtype(doc: Doc, entityId: string, groupId: string, o: { id?: string } = {}) {
+  const id = o.id ?? genId();
+  return {
+    doc: editGroups(doc, entityId, (gs) =>
+      gs.map((g) =>
+        g.id === groupId
+          ? { ...g, subtypes: [...g.subtypes, { id, name: `Subtype${g.subtypes.length + 1}`, logicalName: "", columns: [] }] }
+          : g,
+      ),
+    ),
+    subtypeId: id,
+  };
+}
+
+export function updateSubtype(
+  doc: Doc,
+  entityId: string,
+  subtypeId: string,
+  patch: Partial<Pick<Subtype, "name" | "logicalName">>,
+): Doc {
+  return editSubtype(doc, entityId, subtypeId, (s) => ({ ...s, ...patch }));
+}
+
+export function deleteSubtype(doc: Doc, entityId: string, subtypeId: string): Doc {
+  const d = dropSubtypeRelationships(doc, [subtypeId]);
+  return editGroups(d, entityId, (gs) => gs.map((g) => ({ ...g, subtypes: g.subtypes.filter((s) => s.id !== subtypeId) })));
+}
+
+export function addSubtypeColumn(doc: Doc, entityId: string, subtypeId: string, o: Partial<Column> = {}) {
+  const col: Column = { ...EMPTY_COLUMN, name: "column", ...o, id: o.id ?? genId() };
+  return { doc: editSubtype(doc, entityId, subtypeId, (s) => ({ ...s, columns: [...s.columns, col] })), columnId: col.id };
+}
+
+export function updateSubtypeColumn(
+  doc: Doc,
+  entityId: string,
+  subtypeId: string,
+  columnId: string,
+  patch: Partial<Column>,
+): Doc {
+  return editSubtype(doc, entityId, subtypeId, (s) => ({
+    ...s,
+    columns: s.columns.map((c) => (c.id === columnId ? { ...c, ...patch } : c)),
+  }));
+}
+
+export function deleteSubtypeColumn(doc: Doc, entityId: string, subtypeId: string, columnId: string): Doc {
+  return editSubtype(doc, entityId, subtypeId, (s) => ({ ...s, columns: s.columns.filter((c) => c.id !== columnId) }));
+}
+
+export function addMemo(doc: Doc, o: Partial<Memo> = {}) {
+  const id = o.id ?? genId();
+  const memo: Memo = {
+    id,
+    text: o.text ?? "",
+    x: o.x ?? 100,
+    y: o.y ?? 100,
+    width: o.width ?? 220,
+    height: o.height ?? 140,
+    color: o.color ?? MEMO_COLORS[0],
+  };
+  return { doc: { ...doc, memos: [...doc.memos, memo] }, memoId: id };
+}
+
+export function updateMemo(doc: Doc, id: string, patch: Partial<Memo>): Doc {
+  return { ...doc, memos: doc.memos.map((m) => (m.id === id ? { ...m, ...patch } : m)) };
+}
+
+export function deleteMemo(doc: Doc, id: string): Doc {
+  return { ...doc, memos: doc.memos.filter((m) => m.id !== id) };
+}
+
+// ---- serialization ----
+// Subtype and arc fields are optional, so files without them still load
+// (subtype lines then attach to the supertype box).
+function pickEntity(e: Entity): Entity {
+  const { id, name, logicalName, description, color, columns, subtypeGroups } = e;
+  return { id, name, logicalName, description, color, columns, ...(subtypeGroups?.length ? { subtypeGroups } : {}) };
+}
+
+function pickRelationship(r: Relationship): Relationship {
+  const { id, sourceId, targetId, type, parentOptional, childOptional, childCardinality, identifying, sourceAnchor, targetAnchor, midOffset } = r;
+  return {
+    id,
+    sourceId,
+    targetId,
+    type,
+    parentOptional,
+    childOptional,
+    childCardinality,
+    identifying,
+    sourceAnchor,
+    targetAnchor,
+    midOffset,
+    ...(r.sourceSubtypeId ? { sourceSubtypeId: r.sourceSubtypeId } : {}),
+    ...(r.targetSubtypeId ? { targetSubtypeId: r.targetSubtypeId } : {}),
+    ...(r.exclusiveArcId ? { exclusiveArcId: r.exclusiveArcId } : {}),
+  };
+}
+
+export function serialize(
+  entities: Entity[],
+  relationships: Relationship[],
+  positions: NodePositions,
+  memos: Memo[] = [],
+): DiagramFile {
+  return {
+    version: "1.0",
+    entities: entities.map((e) => ({ entity: pickEntity(e), position: positions[e.id] ?? { x: 0, y: 0 } })),
+    relationships: relationships.map(pickRelationship),
+    memos,
+  };
+}
+
+export function deserialize(file: DiagramFile) {
+  const positions: NodePositions = {};
+  file.entities.forEach(({ entity, position }) => {
+    positions[entity.id] = position;
+  });
+  return {
+    entities: file.entities.map((e) => pickEntity(e.entity)),
+    relationships: file.relationships.map(pickRelationship),
+    positions,
+    memos: file.memos ?? [],
+  };
+}

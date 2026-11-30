@@ -1,0 +1,64 @@
+// One process for the app: Next.js pages, REST /api/* and WebSocket /ws/diagram/:id.
+// Run with `node server/index.ts` (Node >= 23.6 strips the TypeScript types).
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { Duplex } from "node:stream";
+import { EventEmitter } from "node:events";
+import next from "next";
+import { openDb } from "./db.ts";
+import { createCollab } from "./collab.ts";
+import { createApi } from "./api.ts";
+
+const dev = process.env.NODE_ENV !== "production" && !process.argv.includes("--production");
+if (!dev) Object.assign(process.env, { NODE_ENV: "production" });
+const port = Number(process.env.PORT ?? 3000);
+const hostname = process.env.HOST ?? "0.0.0.0";
+const log = (msg: string) => console.log(`[erd] ${msg}`);
+
+const db = await openDb();
+log(`database: ${db.kind}`);
+const collab = createCollab(db, log);
+const api = createApi(db, collab, log);
+
+// Next.js otherwise attaches its own "upgrade" listener to the real server on the first request, which would
+// also see (and end) /ws/diagram sockets and double-handle HMR. Give it a decoy so upgrades are routed only below.
+const upgradeDecoy = new EventEmitter() as unknown as Server;
+const app = next({ dev, dir: process.cwd(), port, httpServer: upgradeDecoy });
+const handle = app.getRequestHandler();
+await app.prepare();
+// `app.getUpgradeHandler()` reaches the page server only; HMR (/_next/hmr) and rewrites are handled by the
+// router-level handler that Next would have attached itself (NextCustomServer#upgradeHandler, Next 16).
+type UpgradeFn = (req: IncomingMessage, socket: Duplex, head: Buffer) => Promise<void>;
+const routerUpgrade = (app as unknown as { upgradeHandler?: UpgradeFn }).upgradeHandler ?? app.getUpgradeHandler();
+const nextUpgrade: UpgradeFn = (req, socket, head) => routerUpgrade(req, socket, head);
+
+const server = createServer((req, res) => {
+  api(req, res)
+    .then((handled) => {
+      if (!handled) return handle(req, res);
+    })
+    .catch((e: Error) => {
+      log(`request failed: ${e.message}`);
+      if (!res.headersSent) res.statusCode = 500;
+      res.end();
+    });
+});
+
+server.on("upgrade", (req, socket, head) => {
+  socket.on("error", () => socket.destroy()); // a browser tab closing mid-handshake must not crash the server
+  if (!collab.handleUpgrade(req, socket, head)) void nextUpgrade(req, socket, head);
+});
+
+server.listen(port, hostname, () => log(`ready on http://localhost:${port} (${dev ? "dev" : "production"})`));
+
+let closing = false;
+const shutdown = async () => {
+  if (closing) return;
+  closing = true;
+  log("shutting down");
+  await collab.shutdown();
+  server.close();
+  await db.close();
+  process.exit(0);
+};
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());

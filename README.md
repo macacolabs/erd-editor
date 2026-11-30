@@ -1,0 +1,102 @@
+# ERD 편집기
+
+브라우저에서 바로 쓰는 ERD(개체-관계 다이어그램) 편집기입니다. VS Code처럼 생긴 작업 화면에서 엔티티와 관계를 그리고,
+슈퍼타입·서브타입과 배타 관계를 표기하고, 팀원과 실시간으로 함께 편집한 뒤 SQL로 내보낼 수 있습니다.
+
+## 주요 기능
+
+**모델링**
+- 엔티티, 컬럼(물리명·논리명·타입·PK·FK·NOT NULL·UNIQUE), 메모
+- 관계선 8종(1:1 / 1:N, 식별 / 비식별, 필수 / 선택)과 외래키 자동 생성, 연결점·꺾임 위치 조정
+- **슈퍼타입 / 서브타입**: 엔티티 안에 서브타입 영역을 그리는 Barker 방식 표기, 배타 / 포함 구분, 서브타입별 고유 속성,
+  서브타입 상자에서 바로 관계선 연결
+- **배타 관계(Exclusive arc)**: 같은 자식으로 들어오는 관계들을 호로 묶어 표시
+- 속성 기호 표기 `#` 식별자 · `*` 필수 · `o` 선택 (아이콘 표기와 전환)
+
+**작업 화면**
+- 메뉴 바, 아이콘 줄, 탐색기(다이어그램·엔티티·서브타입 트리), 속성 패널, 상태 표시줄
+- **문제 패널**: PK 누락, 이름 중복, 끊어진 외래키, 타입 불일치, 구분자 누락 등 ERD 검사와 빠른 수정
+- **SQL 미리보기**: 편집하는 대로 갱신되는 MySQL DDL, 서브타입 변환 방식(통합 테이블 / 서브타입별 테이블) 선택
+- **명령 팔레트**: `Ctrl+P` 엔티티로 이동, `Ctrl+Shift+P` 명령 실행
+- 자동 정렬, PNG / SQL / JSON 내보내기, JSON 불러오기, 실행 취소 / 다시 실행
+- 다크 / 라이트 테마, 한국어 / English
+
+**협업**
+- 회원가입·로그인, 서버에 다이어그램 저장(자동 저장)
+- 공유 링크(편집자 / 보기 전용) `/d/<토큰>`
+- WebSocket 실시간 동시편집, 접속자 표시, 다른 사람이 보고 있는 엔티티 표시
+- MCP 토큰 발급(엔드포인트 `/mcp`는 준비 중)
+
+## 빠르게 시작하기
+
+Node.js 24 이상이 필요합니다.
+
+```bash
+npm install
+npm run dev          # http://localhost:3000/app
+```
+
+`npm run dev` 하나로 화면(Next.js), REST API(`/api/*`), 동시편집 WebSocket(`/ws/diagram/:id`)이 함께 뜹니다.
+데이터베이스를 따로 설치하지 않아도 되며, 이 경우 내장 PostgreSQL(PGlite)이 `data/pglite/`에 저장됩니다.
+
+| 명령 | 설명 |
+|---|---|
+| `npm run dev` | 개발 서버 (`PORT`로 포트 변경) |
+| `npm run build` → `npm start` | 운영 빌드 후 실행 |
+| `npm run dev:next` | 서버 기능 없이 화면만 실행 |
+| `npm run check` | lint + 타입 검사 + 빌드 |
+
+## 환경 변수
+
+| 이름 | 기본값 | 설명 |
+|---|---|---|
+| `PORT` | `3000` | 서버 포트 |
+| `HOST` | `0.0.0.0` | 바인딩 주소 (같은 네트워크의 팀원이 `http://<이 PC IP>:<PORT>/app`으로 접속 가능) |
+| `DATABASE_URL` | (없음) | 지정하면 실제 PostgreSQL 사용. 예: `postgres://user:pass@host:5432/erd` |
+| `PGLITE_DIR` | `data/pglite` | `DATABASE_URL`이 없을 때 내장 DB 저장 위치 |
+
+로컬에서 PostgreSQL을 쓰려면:
+
+```bash
+docker run -d --name erd-db -e POSTGRES_PASSWORD=erd -e POSTGRES_DB=erd -p 5432:5432 postgres:17
+DATABASE_URL=postgres://postgres:erd@localhost:5432/erd npm run dev
+```
+
+스키마는 서버가 시작할 때 자동으로 만듭니다.
+
+## 배포
+
+WebSocket 연결을 계속 유지해야 하므로 상시 실행되는 Node 서버(Railway, Render, Fly.io, VM 등)에 배포합니다.
+Vercel 같은 서버리스 환경은 동시편집에 쓸 수 없습니다. HTTPS 프록시 뒤에 둘 때는 WebSocket 업그레이드를 전달하고
+`X-Forwarded-Proto: https`를 설정해야 세션 쿠키에 `Secure`가 붙습니다.
+
+## 단축키
+
+| 키 | 동작 |
+|---|---|
+| `Ctrl+P` / `Ctrl+Shift+P` | 이동 / 명령 팔레트 |
+| `Ctrl+S` | 서버에 저장 |
+| `Ctrl+Z`, `Ctrl+Y` | 실행 취소, 다시 실행 |
+| `Ctrl+B` / `Ctrl+J` | 사이드바 / 하단 패널 표시 |
+| `Delete` / `Esc` | 선택 항목 삭제 / 선택 해제 |
+| 캔버스 빈 곳 더블클릭 | 메모 추가 |
+
+## 기술 스택
+
+Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, React Flow(@xyflow/react), zustand,
+Node.js HTTP + `ws`, PostgreSQL(`pg`) / PGlite.
+
+## 폴더 구조
+
+```
+server/                 서버: index.ts(진입점) api.ts(REST) collab.ts(동시편집) auth.ts db.ts access.ts doc-format.ts
+src/app/                라우트: /app(편집기), /d/[token](공유 링크), theme.css(디자인 토큰)
+src/components/erd/     편집기
+  workbench/            메뉴 바, 아이콘 줄, 사이드바, 속성 패널, 하단 패널, 명령 팔레트, 상태 표시줄
+  nodes/ edges/         캔버스의 엔티티·메모 노드, 관계선·배타 호
+  doc.ts ops.ts         문서 연산과 동시편집용 연산 재생
+  lint.ts               ERD 검사 규칙
+  subtype-physical.ts   서브타입 → 테이블 변환
+docs/collab-protocol.md API·동시편집 프로토콜
+```
+

@@ -1,0 +1,1269 @@
+[
+ {
+  "version": "1.0",
+  "entities": [
+   {
+    "entity": {
+     "id": "pay-e-5",
+     "name": "customer",
+     "logicalName": "고객",
+     "description": "결제를 하는 사람",
+     "color": "#3b82f6",
+     "columns": [
+      {
+       "id": "pay-c-1",
+       "name": "customer_id",
+       "logicalName": "고객번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-2",
+       "name": "email",
+       "logicalName": "이메일",
+       "type": "VARCHAR",
+       "size": "255",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": true
+      },
+      {
+       "id": "pay-c-3",
+       "name": "name",
+       "logicalName": "이름",
+       "type": "VARCHAR",
+       "size": "100",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-4",
+       "name": "phone",
+       "logicalName": "휴대전화",
+       "type": "VARCHAR",
+       "size": "20",
+       "isPK": false,
+       "isFK": false,
+       "isNN": false,
+       "isUnique": false
+      }
+     ]
+    },
+    "position": {
+     "x": 0,
+     "y": 230
+    }
+   },
+   {
+    "entity": {
+     "id": "pay-e-a",
+     "name": "payment_method",
+     "logicalName": "결제수단",
+     "description": "카드·계좌·간편결제",
+     "color": "#8b5cf6",
+     "columns": [
+      {
+       "id": "pay-c-6",
+       "name": "method_id",
+       "logicalName": "결제수단번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-7",
+       "name": "method_type",
+       "logicalName": "수단유형",
+       "type": "VARCHAR",
+       "size": "20",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false,
+       "comment": "CARD / BANK / EASY_PAY"
+      },
+      {
+       "id": "pay-c-8",
+       "name": "provider",
+       "logicalName": "제공사",
+       "type": "VARCHAR",
+       "size": "50",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-9",
+       "name": "masked_number",
+       "logicalName": "마스킹번호",
+       "type": "VARCHAR",
+       "size": "30",
+       "isPK": false,
+       "isFK": false,
+       "isNN": false,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-b",
+       "name": "customer_id",
+       "logicalName": "고객번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "pay-e-5",
+       "refColumnId": "pay-c-1"
+      }
+     ]
+    },
+    "position": {
+     "x": 0,
+     "y": 0
+    }
+   },
+   {
+    "entity": {
+     "id": "pay-e-g",
+     "name": "orders",
+     "logicalName": "주문",
+     "description": "결제 대상",
+     "color": "#3b82f6",
+     "columns": [
+      {
+       "id": "pay-c-c",
+       "name": "order_id",
+       "logicalName": "주문번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-d",
+       "name": "order_no",
+       "logicalName": "주문코드",
+       "type": "VARCHAR",
+       "size": "40",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": true
+      },
+      {
+       "id": "pay-c-e",
+       "name": "total_amount",
+       "logicalName": "주문금액",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-f",
+       "name": "ordered_at",
+       "logicalName": "주문일시",
+       "type": "DATETIME",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-h",
+       "name": "customer_id",
+       "logicalName": "고객번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "pay-e-5",
+       "refColumnId": "pay-c-1"
+      }
+     ]
+    },
+    "position": {
+     "x": 0,
+     "y": 460
+    }
+   },
+   {
+    "entity": {
+     "id": "pay-e-m",
+     "name": "payment",
+     "logicalName": "결제",
+     "description": "PG 승인 단위",
+     "color": "#f59e0b",
+     "columns": [
+      {
+       "id": "pay-c-i",
+       "name": "payment_id",
+       "logicalName": "결제번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-j",
+       "name": "amount",
+       "logicalName": "결제금액",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-k",
+       "name": "status",
+       "logicalName": "결제상태",
+       "type": "VARCHAR",
+       "size": "20",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false,
+       "comment": "READY / APPROVED / CANCELED"
+      },
+      {
+       "id": "pay-c-l",
+       "name": "approved_at",
+       "logicalName": "승인일시",
+       "type": "DATETIME",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": false,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-n",
+       "name": "order_id",
+       "logicalName": "주문번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "pay-e-g",
+       "refColumnId": "pay-c-c"
+      },
+      {
+       "id": "pay-c-o",
+       "name": "method_id",
+       "logicalName": "결제수단번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": false,
+       "isUnique": false,
+       "refEntityId": "pay-e-a",
+       "refColumnId": "pay-c-6"
+      }
+     ]
+    },
+    "position": {
+     "x": 380,
+     "y": 220
+    }
+   },
+   {
+    "entity": {
+     "id": "pay-e-t",
+     "name": "payment_history",
+     "logicalName": "결제이력",
+     "description": "상태 변경 기록",
+     "color": "#f59e0b",
+     "columns": [
+      {
+       "id": "pay-c-p",
+       "name": "payment_id",
+       "logicalName": "결제번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "pay-e-m",
+       "refColumnId": "pay-c-i"
+      },
+      {
+       "id": "pay-c-q",
+       "name": "seq",
+       "logicalName": "순번",
+       "type": "INT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-r",
+       "name": "status",
+       "logicalName": "변경상태",
+       "type": "VARCHAR",
+       "size": "20",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-s",
+       "name": "created_at",
+       "logicalName": "기록일시",
+       "type": "DATETIME",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      }
+     ]
+    },
+    "position": {
+     "x": 760,
+     "y": 0
+    }
+   },
+   {
+    "entity": {
+     "id": "pay-e-x",
+     "name": "refund",
+     "logicalName": "환불",
+     "description": "전체·부분 환불",
+     "color": "#e11d48",
+     "columns": [
+      {
+       "id": "pay-c-u",
+       "name": "refund_id",
+       "logicalName": "환불번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-v",
+       "name": "amount",
+       "logicalName": "환불금액",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-w",
+       "name": "reason",
+       "logicalName": "사유",
+       "type": "VARCHAR",
+       "size": "255",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-y",
+       "name": "payment_id",
+       "logicalName": "결제번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "pay-e-m",
+       "refColumnId": "pay-c-i"
+      }
+     ]
+    },
+    "position": {
+     "x": 760,
+     "y": 250
+    }
+   },
+   {
+    "entity": {
+     "id": "pay-e-12",
+     "name": "settlement",
+     "logicalName": "정산",
+     "description": "결제 1건당 1건",
+     "color": "#10b981",
+     "columns": [
+      {
+       "id": "pay-c-z",
+       "name": "settlement_id",
+       "logicalName": "정산번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-10",
+       "name": "settle_date",
+       "logicalName": "정산일",
+       "type": "DATE",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-11",
+       "name": "fee_amount",
+       "logicalName": "수수료",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "pay-c-13",
+       "name": "payment_id",
+       "logicalName": "결제번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": true,
+       "refEntityId": "pay-e-m",
+       "refColumnId": "pay-c-i"
+      }
+     ]
+    },
+    "position": {
+     "x": 760,
+     "y": 470
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "id": "pay-r-14",
+    "sourceId": "pay-e-5",
+    "targetId": "pay-e-a",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false
+   },
+   {
+    "id": "pay-r-15",
+    "sourceId": "pay-e-5",
+    "targetId": "pay-e-g",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false
+   },
+   {
+    "id": "pay-r-16",
+    "sourceId": "pay-e-g",
+    "targetId": "pay-e-m",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false
+   },
+   {
+    "id": "pay-r-17",
+    "sourceId": "pay-e-a",
+    "targetId": "pay-e-m",
+    "type": "ONE_TO_MANY_OPTIONAL",
+    "parentOptional": true,
+    "childOptional": true,
+    "childCardinality": "many",
+    "identifying": false
+   },
+   {
+    "id": "pay-r-18",
+    "sourceId": "pay-e-m",
+    "targetId": "pay-e-t",
+    "type": "ONE_TO_MANY_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": true
+   },
+   {
+    "id": "pay-r-19",
+    "sourceId": "pay-e-m",
+    "targetId": "pay-e-x",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false
+   },
+   {
+    "id": "pay-r-1a",
+    "sourceId": "pay-e-m",
+    "targetId": "pay-e-12",
+    "type": "ONE_TO_ONE_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "one",
+    "identifying": false
+   }
+  ],
+  "memos": [
+   {
+    "id": "pay-m-1b",
+    "text": "결제 흐름\n주문 → 결제 승인 → (환불) → 정산\n결제이력은 상태가 바뀔 때마다 한 줄씩 쌓입니다.",
+    "x": 380,
+    "y": 520,
+    "width": 300,
+    "height": 120,
+    "color": "#bbf7d0"
+   }
+  ]
+ },
+ {
+  "version": "1.0",
+  "entities": [
+   {
+    "entity": {
+     "id": "mem-e-5",
+     "name": "member",
+     "logicalName": "회원",
+     "description": "개인과 법인을 한 테이블로 관리",
+     "color": "#6366f1",
+     "columns": [
+      {
+       "id": "mem-c-1",
+       "name": "member_id",
+       "logicalName": "회원번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "mem-c-2",
+       "name": "name",
+       "logicalName": "이름",
+       "type": "VARCHAR",
+       "size": "100",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "mem-c-3",
+       "name": "phone",
+       "logicalName": "연락처",
+       "type": "VARCHAR",
+       "size": "20",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "mem-c-4",
+       "name": "member_type",
+       "logicalName": "회원구분",
+       "type": "CHAR",
+       "size": "1",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false,
+       "comment": "P: 개인, C: 법인"
+      }
+     ],
+     "subtypeGroups": [
+      {
+       "id": "mem-g-9",
+       "name": "member_type",
+       "exclusive": true,
+       "subtypes": [
+        {
+         "id": "mem-s-6",
+         "name": "개인",
+         "logicalName": "person",
+         "columns": [
+          {
+           "id": "mem-c-a",
+           "name": "birth_date",
+           "logicalName": "생년월일",
+           "type": "DATE",
+           "size": "",
+           "isPK": false,
+           "isFK": false,
+           "isNN": true,
+           "isUnique": false
+          },
+          {
+           "id": "mem-c-b",
+           "name": "gender",
+           "logicalName": "성별",
+           "type": "CHAR",
+           "size": "1",
+           "isPK": false,
+           "isFK": false,
+           "isNN": false,
+           "isUnique": false
+          }
+         ]
+        },
+        {
+         "id": "mem-s-7",
+         "name": "법인",
+         "logicalName": "corporation",
+         "columns": [
+          {
+           "id": "mem-c-c",
+           "name": "biz_no",
+           "logicalName": "사업자번호",
+           "type": "VARCHAR",
+           "size": "12",
+           "isPK": false,
+           "isFK": false,
+           "isNN": true,
+           "isUnique": true
+          },
+          {
+           "id": "mem-c-d",
+           "name": "ceo_name",
+           "logicalName": "대표자명",
+           "type": "VARCHAR",
+           "size": "50",
+           "isPK": false,
+           "isFK": false,
+           "isNN": true,
+           "isUnique": false
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "mem-g-e",
+       "name": "등급",
+       "exclusive": false,
+       "subtypes": [
+        {
+         "id": "mem-s-8",
+         "name": "VIP",
+         "logicalName": "vip",
+         "columns": [
+          {
+           "id": "mem-c-f",
+           "name": "vip_since",
+           "logicalName": "VIP시작일",
+           "type": "DATE",
+           "size": "",
+           "isPK": false,
+           "isFK": false,
+           "isNN": true,
+           "isUnique": false
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "position": {
+     "x": 0,
+     "y": 0
+    }
+   },
+   {
+    "entity": {
+     "id": "mem-e-j",
+     "name": "orders",
+     "logicalName": "주문",
+     "description": "개인 또는 법인 주문",
+     "color": "#3b82f6",
+     "columns": [
+      {
+       "id": "mem-c-g",
+       "name": "order_id",
+       "logicalName": "주문번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "mem-c-h",
+       "name": "ordered_at",
+       "logicalName": "주문일시",
+       "type": "DATETIME",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "mem-c-i",
+       "name": "total_amount",
+       "logicalName": "주문금액",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "mem-c-k",
+       "name": "member_id",
+       "logicalName": "회원번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "mem-e-5",
+       "refColumnId": "mem-c-1"
+      }
+     ]
+    },
+    "position": {
+     "x": 520,
+     "y": 60
+    }
+   },
+   {
+    "entity": {
+     "id": "mem-e-n",
+     "name": "tax_invoice",
+     "logicalName": "세금계산서",
+     "description": "법인 회원만 발행",
+     "color": "#14b8a6",
+     "columns": [
+      {
+       "id": "mem-c-l",
+       "name": "invoice_id",
+       "logicalName": "계산서번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "mem-c-m",
+       "name": "issued_at",
+       "logicalName": "발행일",
+       "type": "DATE",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "mem-c-o",
+       "name": "member_id",
+       "logicalName": "회원번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "mem-e-5",
+       "refColumnId": "mem-c-1"
+      }
+     ]
+    },
+    "position": {
+     "x": 520,
+     "y": 330
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "id": "mem-r-p",
+    "sourceId": "mem-e-5",
+    "targetId": "mem-e-j",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false,
+    "sourceSubtypeId": "mem-s-6",
+    "exclusiveArcId": "mem-arc"
+   },
+   {
+    "id": "mem-r-q",
+    "sourceId": "mem-e-5",
+    "targetId": "mem-e-j",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false,
+    "sourceSubtypeId": "mem-s-7",
+    "exclusiveArcId": "mem-arc"
+   },
+   {
+    "id": "mem-r-r",
+    "sourceId": "mem-e-5",
+    "targetId": "mem-e-n",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false,
+    "sourceSubtypeId": "mem-s-7"
+   }
+  ],
+  "memos": [
+   {
+    "id": "mem-m-s",
+    "text": "서브타입 예시\n· member_type: 개인/법인 중 하나(배타)\n· 등급: 개인·법인과 별개로 겹칠 수 있음(포함)\n· 주문은 개인 또는 법인 중 하나와 연결(Exclusive)",
+    "x": 0,
+    "y": 470,
+    "width": 320,
+    "height": 130,
+    "color": "#e9d5ff"
+   }
+  ]
+ },
+ {
+  "version": "1.0",
+  "entities": [
+   {
+    "entity": {
+     "id": "lib-e-8",
+     "name": "author",
+     "logicalName": "저자",
+     "description": "",
+     "color": "#06b6d4",
+     "columns": [
+      {
+       "id": "lib-c-6",
+       "name": "author_id",
+       "logicalName": "저자번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-7",
+       "name": "name",
+       "logicalName": "이름",
+       "type": "VARCHAR",
+       "size": "100",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      }
+     ]
+    },
+    "position": {
+     "x": 0,
+     "y": 0
+    }
+   },
+   {
+    "entity": {
+     "id": "lib-e-c",
+     "name": "book_author",
+     "logicalName": "도서저자",
+     "description": "도서와 저자의 다대다 연결",
+     "color": "#06b6d4",
+     "columns": [
+      {
+       "id": "lib-c-9",
+       "name": "book_id",
+       "logicalName": "도서번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "lib-e-5",
+       "refColumnId": "lib-c-1"
+      },
+      {
+       "id": "lib-c-a",
+       "name": "author_id",
+       "logicalName": "저자번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "lib-e-8",
+       "refColumnId": "lib-c-6"
+      },
+      {
+       "id": "lib-c-b",
+       "name": "author_order",
+       "logicalName": "저자순서",
+       "type": "TINYINT",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false,
+       "defaultValue": "1"
+      }
+     ]
+    },
+    "position": {
+     "x": 0,
+     "y": 200
+    }
+   },
+   {
+    "entity": {
+     "id": "lib-e-5",
+     "name": "book",
+     "logicalName": "도서",
+     "description": "",
+     "color": "#10b981",
+     "columns": [
+      {
+       "id": "lib-c-1",
+       "name": "book_id",
+       "logicalName": "도서번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-2",
+       "name": "isbn",
+       "logicalName": "ISBN",
+       "type": "CHAR",
+       "size": "13",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": true
+      },
+      {
+       "id": "lib-c-3",
+       "name": "title",
+       "logicalName": "제목",
+       "type": "VARCHAR",
+       "size": "200",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-4",
+       "name": "published_year",
+       "logicalName": "출판연도",
+       "type": "SMALLINT",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": false,
+       "isUnique": false
+      }
+     ]
+    },
+    "position": {
+     "x": 360,
+     "y": 120
+    }
+   },
+   {
+    "entity": {
+     "id": "lib-e-f",
+     "name": "book_copy",
+     "logicalName": "소장본",
+     "description": "같은 도서의 실물 권수",
+     "color": "#10b981",
+     "columns": [
+      {
+       "id": "lib-c-d",
+       "name": "copy_id",
+       "logicalName": "소장본번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-e",
+       "name": "shelf",
+       "logicalName": "서가위치",
+       "type": "VARCHAR",
+       "size": "20",
+       "isPK": false,
+       "isFK": false,
+       "isNN": false,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-g",
+       "name": "book_id",
+       "logicalName": "도서번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "lib-e-5",
+       "refColumnId": "lib-c-1"
+      }
+     ]
+    },
+    "position": {
+     "x": 360,
+     "y": 380
+    }
+   },
+   {
+    "entity": {
+     "id": "lib-e-p",
+     "name": "loan",
+     "logicalName": "대출",
+     "description": "반납 전에는 returned_at이 비어 있음",
+     "color": "#f59e0b",
+     "columns": [
+      {
+       "id": "lib-c-l",
+       "name": "loan_id",
+       "logicalName": "대출번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-m",
+       "name": "loaned_at",
+       "logicalName": "대출일",
+       "type": "DATE",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-n",
+       "name": "due_date",
+       "logicalName": "반납예정일",
+       "type": "DATE",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-o",
+       "name": "returned_at",
+       "logicalName": "반납일",
+       "type": "DATE",
+       "size": "",
+       "isPK": false,
+       "isFK": false,
+       "isNN": false,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-q",
+       "name": "copy_id",
+       "logicalName": "소장본번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "lib-e-f",
+       "refColumnId": "lib-c-d"
+      },
+      {
+       "id": "lib-c-r",
+       "name": "reader_id",
+       "logicalName": "이용자번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": false,
+       "isFK": true,
+       "isNN": true,
+       "isUnique": false,
+       "refEntityId": "lib-e-k",
+       "refColumnId": "lib-c-h"
+      }
+     ]
+    },
+    "position": {
+     "x": 720,
+     "y": 330
+    }
+   },
+   {
+    "entity": {
+     "id": "lib-e-k",
+     "name": "reader",
+     "logicalName": "이용자",
+     "description": "",
+     "color": "#6366f1",
+     "columns": [
+      {
+       "id": "lib-c-h",
+       "name": "reader_id",
+       "logicalName": "이용자번호",
+       "type": "BIGINT",
+       "size": "",
+       "isPK": true,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-i",
+       "name": "name",
+       "logicalName": "이름",
+       "type": "VARCHAR",
+       "size": "100",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": false
+      },
+      {
+       "id": "lib-c-j",
+       "name": "card_no",
+       "logicalName": "대출카드번호",
+       "type": "VARCHAR",
+       "size": "20",
+       "isPK": false,
+       "isFK": false,
+       "isNN": true,
+       "isUnique": true
+      }
+     ]
+    },
+    "position": {
+     "x": 720,
+     "y": 60
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "id": "lib-r-s",
+    "sourceId": "lib-e-8",
+    "targetId": "lib-e-c",
+    "type": "ONE_TO_MANY_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": true
+   },
+   {
+    "id": "lib-r-t",
+    "sourceId": "lib-e-5",
+    "targetId": "lib-e-c",
+    "type": "ONE_TO_MANY_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": true
+   },
+   {
+    "id": "lib-r-u",
+    "sourceId": "lib-e-5",
+    "targetId": "lib-e-f",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false
+   },
+   {
+    "id": "lib-r-v",
+    "sourceId": "lib-e-f",
+    "targetId": "lib-e-p",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false
+   },
+   {
+    "id": "lib-r-w",
+    "sourceId": "lib-e-k",
+    "targetId": "lib-e-p",
+    "type": "ONE_TO_MANY_NON_IDENTIFYING",
+    "parentOptional": true,
+    "childOptional": false,
+    "childCardinality": "many",
+    "identifying": false
+   }
+  ],
+  "memos": []
+ }
+]

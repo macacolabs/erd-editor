@@ -1,0 +1,120 @@
+// ERD checks for the Problems panel. Pure: (doc) -> problems; quick fixes are described, applied by the caller.
+import type { Doc, Entity } from "./types";
+
+export type Severity = "error" | "warning" | "info";
+
+export type QuickFix =
+  | { kind: "addPk"; entityId: string }
+  | { kind: "dropColumn"; entityId: string; subtypeId?: string; columnId: string }
+  | { kind: "addDiscriminator"; entityId: string; name: string };
+
+export interface Problem {
+  id: string;
+  severity: Severity;
+  /** i18n key + vars */
+  code: string;
+  vars: Record<string, string | number>;
+  entityId?: string;
+  relationshipId?: string;
+  /** where, e.g. "orders.customer_id" */
+  where: string;
+  fix?: QuickFix;
+}
+
+const findSubtype = (e: Entity, id: string) => (e.subtypeGroups ?? []).some((g) => g.subtypes.some((x) => x.id === id));
+
+const ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
+const hasSpace = (s: string) => /\s/.test(s);
+
+function columnsOf(e: Entity) {
+  const own = e.columns.map((c) => ({ c, subtypeId: undefined as string | undefined, owner: e.name }));
+  const sub = (e.subtypeGroups ?? []).flatMap((g) =>
+    g.subtypes.flatMap((s) => s.columns.map((c) => ({ c, subtypeId: s.id as string | undefined, owner: `${e.name}.${s.name}` }))),
+  );
+  return [...own, ...sub];
+}
+
+export function lintDoc(doc: Pick<Doc, "entities" | "relationships">): Problem[] {
+  const out: Problem[] = [];
+  const byId = new Map(doc.entities.map((e) => [e.id, e]));
+  const push = (p: Omit<Problem, "id">) => out.push({ ...p, id: `${p.code}:${p.where}:${out.length}` });
+
+  // duplicate entity names
+  const names = new Map<string, number>();
+  for (const e of doc.entities) names.set(e.name.toLowerCase(), (names.get(e.name.toLowerCase()) ?? 0) + 1);
+
+  for (const e of doc.entities) {
+    if (!e.name.trim()) push({ severity: "error", code: "lint.emptyEntityName", vars: {}, entityId: e.id, where: "?" });
+    else if ((names.get(e.name.toLowerCase()) ?? 0) > 1)
+      push({ severity: "error", code: "lint.duplicateEntity", vars: { name: e.name }, entityId: e.id, where: e.name });
+    if (hasSpace(e.name)) push({ severity: "warning", code: "lint.spaceInName", vars: { name: e.name }, entityId: e.id, where: e.name });
+
+    if (!e.columns.some((c) => c.isPK))
+      push({ severity: "warning", code: "lint.noPk", vars: { name: e.name }, entityId: e.id, where: e.name, fix: { kind: "addPk", entityId: e.id } });
+
+    const seen = new Map<string, number>();
+    for (const c of e.columns) seen.set(c.name.toLowerCase(), (seen.get(c.name.toLowerCase()) ?? 0) + 1);
+    for (const [n, k] of seen)
+      if (k > 1) push({ severity: "error", code: "lint.duplicateColumn", vars: { name: n }, entityId: e.id, where: `${e.name}.${n}` });
+
+    for (const { c, subtypeId, owner } of columnsOf(e)) {
+      const where = `${owner}.${c.name || "?"}`;
+      if (!c.name.trim()) push({ severity: "error", code: "lint.emptyColumnName", vars: {}, entityId: e.id, where });
+      if (!c.type) push({ severity: "error", code: "lint.noType", vars: { name: c.name }, entityId: e.id, where });
+      if (c.isFK) {
+        const ref = c.refEntityId ? byId.get(c.refEntityId) : undefined;
+        const refCol = ref?.columns.find((x) => x.id === c.refColumnId);
+        if (!ref || !refCol)
+          push({
+            severity: "error",
+            code: "lint.brokenFk",
+            vars: { name: c.name },
+            entityId: e.id,
+            where,
+            fix: { kind: "dropColumn", entityId: e.id, subtypeId, columnId: c.id },
+          });
+        else {
+          const linked = doc.relationships.some(
+            (r) => r.sourceId === ref.id && r.targetId === e.id && (r.targetSubtypeId ?? undefined) === subtypeId,
+          );
+          if (!linked) push({ severity: "warning", code: "lint.fkWithoutRelationship", vars: { name: c.name, ref: ref.name }, entityId: e.id, where });
+          if (refCol.type && c.type && (refCol.type !== c.type || (refCol.size || "") !== (c.size || "")))
+            push({
+              severity: "warning",
+              code: "lint.fkTypeMismatch",
+              vars: { name: c.name, type: `${c.type}${c.size ? `(${c.size})` : ""}`, refType: `${refCol.type}${refCol.size ? `(${refCol.size})` : ""}` },
+              entityId: e.id,
+              where,
+            });
+        }
+      }
+    }
+
+    for (const g of e.subtypeGroups ?? []) {
+      if (g.subtypes.length < 2)
+        push({ severity: "info", code: "lint.singleSubtype", vars: { group: g.name }, entityId: e.id, where: `${e.name} · ${g.name}` });
+      if (g.exclusive && !e.columns.some((c) => c.name === g.name))
+        push({
+          severity: "info",
+          code: "lint.noDiscriminator",
+          vars: { group: g.name },
+          entityId: e.id,
+          where: `${e.name} · ${g.name}`,
+          fix: { kind: "addDiscriminator", entityId: e.id, name: g.name },
+        });
+    }
+  }
+
+  for (const r of doc.relationships) {
+    const s = byId.get(r.sourceId);
+    const t = byId.get(r.targetId);
+    if (!s || !t) {
+      push({ severity: "error", code: "lint.danglingRelationship", vars: {}, relationshipId: r.id, where: r.id });
+      continue;
+    }
+    if ((r.sourceSubtypeId && !findSubtype(s, r.sourceSubtypeId)) || (r.targetSubtypeId && !findSubtype(t, r.targetSubtypeId)))
+      push({ severity: "error", code: "lint.danglingRelationship", vars: {}, relationshipId: r.id, where: `${s.name} → ${t.name}` });
+  }
+
+  return out.sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
+}

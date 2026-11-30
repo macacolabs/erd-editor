@@ -1,0 +1,349 @@
+// REST endpoints under /api (docs/collab-protocol.md).
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Db } from "./db.ts";
+import {
+  createSession,
+  destroySession,
+  hashPassword,
+  parseCookies,
+  randomToken,
+  SESSION_COOKIE,
+  sessionCookie,
+  sha256,
+  userFromRequest,
+  verifyPassword,
+  type User,
+} from "./auth.ts";
+import { activeShare } from "./access.ts";
+import type { Collab } from "./collab.ts";
+import { fromFile, isDiagramFile } from "./doc-format.ts";
+
+const MAX_BODY = 8 * 1024 * 1024;
+const USERNAME = /^[A-Za-z0-9_.-]{3,32}$/;
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, code: string) {
+    super(code);
+    this.status = status;
+  }
+}
+
+interface Ctx {
+  req: IncomingMessage;
+  res: ServerResponse;
+  db: Db;
+  collab: Collab;
+  params: string[];
+  body: () => Promise<Record<string, unknown>>;
+  user: () => Promise<User>;
+  secure: boolean;
+}
+
+type Handler = (c: Ctx) => Promise<unknown>;
+
+function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(new HttpError(413, "payload_too_large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => {
+      if (chunks.length === 0) return resolve({});
+      try {
+        const v: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error();
+        resolve(v as Record<string, unknown>);
+      } catch {
+        reject(new HttpError(400, "invalid_json"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+const str = (v: unknown, max = 200) => (typeof v === "string" && v.trim() && v.length <= max ? v.trim() : null);
+const optLabel = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 100) : null);
+const intParam = (v: string) => {
+  const n = Number(v);
+  if (!Number.isSafeInteger(n) || n <= 0) throw new HttpError(404, "not_found");
+  return n;
+};
+
+async function ownDiagram(c: Ctx, idParam: string) {
+  const user = await c.user();
+  const id = intParam(idParam);
+  const rows = await c.db.query<{ id: number }>(`SELECT id FROM diagrams WHERE id = $1 AND owner_id = $2`, [id, user.id]);
+  if (!rows[0]) throw new HttpError(404, "not_found");
+  return { user, id };
+}
+
+async function login(c: Ctx, user: User) {
+  const token = await createSession(c.db, user.id);
+  c.res.setHeader("Set-Cookie", sessionCookie(token, c.secure));
+  return { id: user.id, username: user.username };
+}
+
+const DIAGRAM_META = `id, name, created_at, updated_at`;
+const SHARE_COLS = `id, token, label, role, created_at, last_used_at`;
+
+const routes: [string, RegExp, Handler][] = [
+  [
+    "POST",
+    /^\/api\/auth\/register$/,
+    async (c) => {
+      const b = await c.body();
+      const username = typeof b.username === "string" ? b.username.trim() : "";
+      const password = typeof b.password === "string" ? b.password : "";
+      if (!USERNAME.test(username) || password.length < 8 || password.length > 200) throw new HttpError(400, "invalid_input");
+      const exists = await c.db.query(`SELECT 1 FROM users WHERE lower(username) = lower($1)`, [username]);
+      if (exists.length) throw new HttpError(409, "username_taken");
+      const [user] = await c.db.query<User>(
+        `INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id, username`,
+        [username, await hashPassword(password)],
+      );
+      return login(c, user);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/auth\/login$/,
+    async (c) => {
+      const b = await c.body();
+      const username = typeof b.username === "string" ? b.username.trim() : "";
+      const password = typeof b.password === "string" ? b.password : "";
+      const [row] = await c.db.query<User & { password_hash: string }>(
+        `SELECT id, username, password_hash FROM users WHERE lower(username) = lower($1)`,
+        [username],
+      );
+      if (!row || !(await verifyPassword(password, row.password_hash))) throw new HttpError(401, "invalid_credentials");
+      return login(c, row);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/auth\/logout$/,
+    async (c) => {
+      await destroySession(c.db, parseCookies(c.req)[SESSION_COOKIE]);
+      c.res.setHeader("Set-Cookie", sessionCookie(null, c.secure));
+      return { ok: true };
+    },
+  ],
+  ["GET", /^\/api\/auth\/me$/, async (c) => c.user()],
+  [
+    "GET",
+    /^\/api\/diagrams$/,
+    async (c) => {
+      const user = await c.user();
+      return c.db.query(`SELECT ${DIAGRAM_META} FROM diagrams WHERE owner_id = $1 ORDER BY updated_at DESC`, [user.id]);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/diagrams$/,
+    async (c) => {
+      const user = await c.user();
+      const b = await c.body();
+      const name = str(b.name);
+      if (!name || !isDiagramFile(b.data)) throw new HttpError(400, "invalid_input");
+      const [row] = await c.db.query(
+        `INSERT INTO diagrams (owner_id, name, data) VALUES ($1, $2, $3) RETURNING ${DIAGRAM_META}`,
+        [user.id, name, JSON.stringify(b.data)],
+      );
+      return row;
+    },
+  ],
+  [
+    "GET",
+    /^\/api\/diagrams\/([^/]+)$/,
+    async (c) => {
+      const { id } = await ownDiagram(c, c.params[0]);
+      const [row] = await c.db.query(`SELECT ${DIAGRAM_META}, data FROM diagrams WHERE id = $1`, [id]);
+      return row;
+    },
+  ],
+  [
+    "PUT",
+    /^\/api\/diagrams\/([^/]+)$/,
+    async (c) => {
+      const { id } = await ownDiagram(c, c.params[0]);
+      const b = await c.body();
+      if (!isDiagramFile(b.data)) throw new HttpError(400, "invalid_input");
+      const name = b.name === undefined ? null : str(b.name);
+      if (b.name !== undefined && !name) throw new HttpError(400, "invalid_input");
+      const [row] = await c.db.query(
+        `UPDATE diagrams SET data = $2, name = COALESCE($3, name), updated_at = now() WHERE id = $1 RETURNING id, name, updated_at`,
+        [id, JSON.stringify(b.data), name],
+      );
+      c.collab.replaceDoc(id, fromFile(b.data));
+      return row;
+    },
+  ],
+  [
+    "PATCH",
+    /^\/api\/diagrams\/([^/]+)$/,
+    async (c) => {
+      const { id } = await ownDiagram(c, c.params[0]);
+      const name = str((await c.body()).name);
+      if (!name) throw new HttpError(400, "invalid_input");
+      const [row] = await c.db.query(
+        `UPDATE diagrams SET name = $2, updated_at = now() WHERE id = $1 RETURNING id, name, updated_at`,
+        [id, name],
+      );
+      return row;
+    },
+  ],
+  [
+    "DELETE",
+    /^\/api\/diagrams\/([^/]+)$/,
+    async (c) => {
+      const { id } = await ownDiagram(c, c.params[0]);
+      await c.db.query(`DELETE FROM diagrams WHERE id = $1`, [id]);
+      c.collab.closeRoom(id);
+      return { ok: true };
+    },
+  ],
+  [
+    "GET",
+    /^\/api\/diagrams\/([^/]+)\/shares$/,
+    async (c) => {
+      const { id } = await ownDiagram(c, c.params[0]);
+      return c.db.query(
+        `SELECT ${SHARE_COLS} FROM diagram_shares WHERE diagram_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC`,
+        [id],
+      );
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/diagrams\/([^/]+)\/shares$/,
+    async (c) => {
+      const { id } = await ownDiagram(c, c.params[0]);
+      const b = await c.body();
+      if (b.role !== "viewer" && b.role !== "editor") throw new HttpError(400, "invalid_input");
+      const [row] = await c.db.query(
+        `INSERT INTO diagram_shares (diagram_id, token, role, label) VALUES ($1, $2, $3, $4) RETURNING ${SHARE_COLS}`,
+        [id, randomToken(18), b.role, optLabel(b.label)],
+      );
+      return row;
+    },
+  ],
+  [
+    "DELETE",
+    /^\/api\/diagrams\/([^/]+)\/shares\/([^/]+)$/,
+    async (c) => {
+      const { id } = await ownDiagram(c, c.params[0]);
+      const rows = await c.db.query(
+        `UPDATE diagram_shares SET revoked_at = now() WHERE id = $1 AND diagram_id = $2 AND revoked_at IS NULL RETURNING id`,
+        [intParam(c.params[1]), id],
+      );
+      if (!rows.length) throw new HttpError(404, "not_found");
+      return { ok: true };
+    },
+  ],
+  [
+    "GET",
+    /^\/api\/shared\/([^/]+)$/,
+    async (c) => {
+      const user = await c.user();
+      const share = await activeShare(c.db, decodeURIComponent(c.params[0]));
+      if (!share) throw new HttpError(403, "invalid_or_revoked_share");
+      await c.db.query(`UPDATE diagram_shares SET last_used_at = now() WHERE id = $1`, [share.id]);
+      const [d] = await c.db.query<{ id: number; name: string; data: unknown; owner_id: number }>(
+        `SELECT id, name, data, owner_id FROM diagrams WHERE id = $1`,
+        [share.diagram_id],
+      );
+      if (!d) throw new HttpError(403, "invalid_or_revoked_share");
+      return { id: d.id, name: d.name, role: d.owner_id === user.id ? "owner" : share.role, data: d.data };
+    },
+  ],
+  [
+    "GET",
+    /^\/api\/mcp-tokens$/,
+    async (c) => {
+      const user = await c.user();
+      return c.db.query(
+        `SELECT id, label, created_at, last_used_at FROM mcp_tokens WHERE user_id = $1 ORDER BY created_at DESC`,
+        [user.id],
+      );
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/mcp-tokens$/,
+    async (c) => {
+      const user = await c.user();
+      const token = `erd_${randomToken(24)}`;
+      const [row] = await c.db.query(
+        `INSERT INTO mcp_tokens (user_id, token_hash, label) VALUES ($1, $2, $3) RETURNING id, label, created_at, last_used_at`,
+        [user.id, sha256(token), optLabel((await c.body()).label)],
+      );
+      return { ...row, token };
+    },
+  ],
+  [
+    "DELETE",
+    /^\/api\/mcp-tokens\/([^/]+)$/,
+    async (c) => {
+      const user = await c.user();
+      const rows = await c.db.query(`DELETE FROM mcp_tokens WHERE id = $1 AND user_id = $2 RETURNING id`, [
+        intParam(c.params[0]),
+        user.id,
+      ]);
+      if (!rows.length) throw new HttpError(404, "not_found");
+      return { ok: true };
+    },
+  ],
+];
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(JSON.stringify(body));
+}
+
+/** Handle /api/* requests. Returns false for paths that are not API routes. */
+export function createApi(db: Db, collab: Collab, log: (msg: string) => void = () => {}) {
+  return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (!url.pathname.startsWith("/api/")) return false;
+    const pathMatches = routes.filter(([, re]) => re.test(url.pathname));
+    const route = pathMatches.find(([m]) => m === req.method);
+    if (!route) {
+      json(res, pathMatches.length ? 405 : 404, { error: pathMatches.length ? "method_not_allowed" : "not_found" });
+      return true;
+    }
+    const params = (route[1].exec(url.pathname) ?? []).slice(1);
+    let cachedUser: User | null | undefined;
+    const ctx: Ctx = {
+      req,
+      res,
+      db,
+      collab,
+      params,
+      body: () => readBody(req),
+      user: async () => {
+        if (cachedUser === undefined) cachedUser = await userFromRequest(db, req);
+        if (!cachedUser) throw new HttpError(401, "unauthorized");
+        return cachedUser;
+      },
+      secure: req.headers["x-forwarded-proto"] === "https",
+    };
+    try {
+      json(res, 200, await route[2](ctx));
+    } catch (e) {
+      if (e instanceof HttpError) json(res, e.status, { error: e.message });
+      else {
+        log(`api: ${req.method} ${url.pathname} failed: ${(e as Error).stack ?? e}`);
+        json(res, 500, { error: "server_error" });
+      }
+    }
+    return true;
+  };
+}

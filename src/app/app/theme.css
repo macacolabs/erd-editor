@@ -1,0 +1,276 @@
+/* ERD editor theme: Tailwind v4 + design tokens (dark default, html[data-theme="light"]). */
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Inter", system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", monospace;
+
+  /* component tokens used across the editor */
+  --color-background: var(--erd-background);
+  --color-surface: var(--erd-surface);
+  --color-surface-dim: var(--erd-surface-dim);
+  --color-surface-bright: var(--erd-surface-bright);
+  --color-surface-container-lowest: var(--erd-surface-container-lowest);
+  --color-surface-container-low: var(--erd-surface-container-low);
+  --color-surface-container: var(--erd-surface-container);
+  --color-surface-container-high: var(--erd-surface-container-high);
+  --color-surface-container-highest: var(--erd-surface-container-highest);
+  --color-surface-variant: var(--erd-surface-variant);
+  --color-on-surface: var(--erd-on-surface);
+  --color-on-surface-variant: var(--erd-on-surface-variant);
+  --color-outline: var(--erd-outline);
+  --color-outline-variant: var(--erd-outline-variant);
+  --color-primary: var(--erd-primary);
+  --color-on-primary: var(--erd-on-primary);
+  --color-primary-container: var(--erd-primary-container);
+  --color-on-primary-container: var(--erd-on-primary-container);
+  --color-inverse-primary: var(--erd-inverse-primary);
+  --color-secondary-container: var(--erd-secondary-container);
+  --color-on-secondary-container: var(--erd-on-secondary-container);
+  --color-error: var(--erd-error);
+  --color-error-container: var(--erd-error-container);
+  --color-node-header: var(--erd-node-header);
+  --color-node-bg: var(--erd-node-bg);
+  --color-node-border: var(--erd-node-border);
+  --color-pk-color: var(--erd-pk);
+  --color-fk-color: var(--erd-fk);
+  --color-input-bg: var(--erd-input);
+
+  /* workbench shell (title bar, activity bar, side bars, panel, status bar) */
+  --color-chrome: var(--erd-chrome);
+  --color-side: var(--erd-side);
+  --color-panel: var(--erd-panel);
+  --color-canvas: var(--erd-canvas);
+  --color-selection: var(--erd-selection);
+  --color-statusbar: var(--erd-statusbar);
+  --color-on-statusbar: var(--erd-on-statusbar);
+  --color-warning: var(--erd-warning);
+  --color-info: var(--erd-info);
+}
+
+:root {
+  color-scheme: dark;
+  --erd-background: #16161a;
+  --erd-surface: #16161a;
+  --erd-surface-dim: #141417;
+  --erd-surface-bright: #2a2a31;
+  --erd-surface-container-lowest: #141417;
+  --erd-surface-container-low: #1c1c21;
+  --erd-surface-container: #202026;
+  --erd-surface-container-high: #26262d;
+  --erd-surface-container-highest: #2c2c34;
+  --erd-surface-variant: #2a2a33;
+  --erd-on-surface: #e4e4e7;
+  --erd-on-surface-variant: #a1a1aa;
+  --erd-outline: #8a8a96;
+  --erd-outline-variant: #3a3a44;
+  --erd-primary: #818cf8;
+  --erd-on-primary: #11113a;
+  --erd-primary-container: #4f46e5;
+  --erd-on-primary-container: #e0e7ff;
+  --erd-inverse-primary: #4f46e5;
+  --erd-secondary-container: #2e2f4a;
+  --erd-on-secondary-container: #c7d2fe;
+  --erd-error: #f87171;
+  --erd-error-container: #4c1d1d;
+  --erd-node-header: #2b2b33;
+  --erd-node-bg: #24242b;
+  --erd-node-border: #3a3a44;
+  --erd-pk: #f59e0b;
+  --erd-fk: #a5b4fc;
+  --erd-input: #2a2a31;
+  --erd-chrome: #18181c;
+  --erd-side: #202026;
+  --erd-panel: #1c1c21;
+  --erd-canvas: #16161a;
+  --erd-dot: #2c2c34;
+  --erd-selection: #2e2f4a;
+  --erd-statusbar: #4338ca;
+  --erd-on-statusbar: #ffffff;
+  --erd-warning: #fbbf24;
+  --erd-info: #60a5fa;
+  --erd-shadow: 0 4px 10px -2px rgb(0 0 0 / 0.35);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --erd-background: #ffffff;
+  --erd-surface: #ffffff;
+  --erd-surface-dim: #ececf0;
+  --erd-surface-bright: #ffffff;
+  --erd-surface-container-lowest: #ffffff;
+  --erd-surface-container-low: #f7f7f9;
+  --erd-surface-container: #f4f4f6;
+  --erd-surface-container-high: #ececf0;
+  --erd-surface-container-highest: #e4e4e9;
+  --erd-surface-variant: #ebebf0;
+  --erd-on-surface: #18181b;
+  --erd-on-surface-variant: #52525b;
+  --erd-outline: #71717a;
+  --erd-outline-variant: #d4d4dc;
+  --erd-primary: #4f46e5;
+  --erd-on-primary: #ffffff;
+  --erd-primary-container: #e0e7ff;
+  --erd-on-primary-container: #312e81;
+  --erd-inverse-primary: #6366f1;
+  --erd-secondary-container: #e0e7ff;
+  --erd-on-secondary-container: #1e1b4b;
+  --erd-error: #dc2626;
+  --erd-error-container: #fee2e2;
+  --erd-node-header: #f4f4f7;
+  --erd-node-bg: #ffffff;
+  --erd-node-border: #d4d4dc;
+  --erd-pk: #b45309;
+  --erd-fk: #4338ca;
+  --erd-input: #ffffff;
+  --erd-chrome: #efeff3;
+  --erd-side: #f7f7f9;
+  --erd-panel: #fafafb;
+  --erd-canvas: #ffffff;
+  --erd-dot: #d9d9e1;
+  --erd-selection: #e0e7ff;
+  --erd-statusbar: #4338ca;
+  --erd-on-statusbar: #ffffff;
+  --erd-warning: #b45309;
+  --erd-info: #2563eb;
+  --erd-shadow: 0 4px 10px -4px rgb(24 24 27 / 0.18);
+}
+
+/* ---- base ---- */
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--erd-background);
+  color: var(--erd-on-surface);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+#root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+.material-symbols-outlined {
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
+  user-select: none;
+  line-height: 1;
+}
+
+/* ---- shared helpers ---- */
+.glass-toolbar {
+  background: color-mix(in srgb, var(--erd-side) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+.custom-scrollbar::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--erd-outline) 45%, transparent);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 6px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---- canvas (React Flow) ---- */
+.entity-node {
+  box-shadow: var(--erd-shadow);
+  transition:
+    box-shadow 0.15s ease,
+    border-color 0.15s ease;
+}
+.entity-node:hover {
+  border-color: color-mix(in srgb, var(--erd-primary) 55%, var(--erd-node-border));
+}
+.react-flow__node {
+  outline: none !important;
+}
+.react-flow__node.selected .entity-node {
+  border-color: var(--erd-primary) !important;
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--erd-primary) 22%, transparent),
+    var(--erd-shadow);
+}
+.react-flow__background {
+  background: var(--erd-canvas) !important;
+}
+.react-flow__minimap {
+  background: var(--erd-side) !important;
+  border: 1px solid var(--erd-outline-variant) !important;
+  border-radius: 6px !important;
+}
+.react-flow__handle {
+  opacity: 0 !important;
+  transition: opacity 0.15s;
+}
+.react-flow__node:hover .react-flow__handle,
+.react-flow__node.connecting .react-flow__handle,
+.react-flow__handle.connectingfrom,
+.react-flow__handle.connectingto {
+  opacity: 1 !important;
+}
+main:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  background: var(--erd-canvas);
+}
+main:fullscreen .react-flow {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+/* The icon font stylesheet sets font-size:24px unlayered, which beats Tailwind utilities;
+   restate the text-[Npx] sizes used on icons with higher specificity. */
+.material-symbols-outlined.text-\[9px\]{font-size:9px}
+.material-symbols-outlined.text-\[10px\]{font-size:10px}
+.material-symbols-outlined.text-\[11px\]{font-size:11px}
+.material-symbols-outlined.text-\[12px\]{font-size:12px}
+.material-symbols-outlined.text-\[13px\]{font-size:13px}
+.material-symbols-outlined.text-\[14px\]{font-size:14px}
+.material-symbols-outlined.text-\[15px\]{font-size:15px}
+.material-symbols-outlined.text-\[16px\]{font-size:16px}
+.material-symbols-outlined.text-\[17px\]{font-size:17px}
+.material-symbols-outlined.text-\[18px\]{font-size:18px}
+.material-symbols-outlined.text-\[19px\]{font-size:19px}
+.material-symbols-outlined.text-\[20px\]{font-size:20px}
+.material-symbols-outlined.text-\[21px\]{font-size:21px}
+.material-symbols-outlined.text-\[22px\]{font-size:22px}
+.material-symbols-outlined.text-\[23px\]{font-size:23px}
+.material-symbols-outlined.text-\[24px\]{font-size:24px}
+.material-symbols-outlined.text-\[25px\]{font-size:25px}
+.material-symbols-outlined.text-\[26px\]{font-size:26px}
+.material-symbols-outlined.text-\[27px\]{font-size:27px}
+.material-symbols-outlined.text-\[28px\]{font-size:28px}
+.material-symbols-outlined.text-\[29px\]{font-size:29px}
+.material-symbols-outlined.text-\[30px\]{font-size:30px}
+.material-symbols-outlined.text-\[31px\]{font-size:31px}
+.material-symbols-outlined.text-\[32px\]{font-size:32px}
+.material-symbols-outlined.text-\[33px\]{font-size:33px}
+.material-symbols-outlined.text-\[34px\]{font-size:34px}
+.material-symbols-outlined.text-\[35px\]{font-size:35px}
+.material-symbols-outlined.text-\[36px\]{font-size:36px}
+.material-symbols-outlined.text-\[37px\]{font-size:37px}
+.material-symbols-outlined.text-\[38px\]{font-size:38px}
+.material-symbols-outlined.text-\[39px\]{font-size:39px}
+.material-symbols-outlined.text-\[40px\]{font-size:40px}
+.material-symbols-outlined.text-\[41px\]{font-size:41px}
+.material-symbols-outlined.text-\[42px\]{font-size:42px}
+.material-symbols-outlined.text-\[43px\]{font-size:43px}
+.material-symbols-outlined.text-\[44px\]{font-size:44px}
+.material-symbols-outlined.text-\[45px\]{font-size:45px}
+.material-symbols-outlined.text-\[46px\]{font-size:46px}
+.material-symbols-outlined.text-\[47px\]{font-size:47px}
+.material-symbols-outlined.text-\[48px\]{font-size:48px}

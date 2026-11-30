@@ -1,0 +1,42 @@
+{
+  "name": "erd",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser ERD editor with supertype/subtype notation, real-time collaboration and SQL export",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node server/index.ts",
+    "dev:next": "next dev",
+    "build": "next build",
+    "start": "node server/index.ts --production",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run lint && npm run typecheck && npm run build"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^3.1.4",
+    "@electric-sql/pglite": "^0.6.1",
+    "@xyflow/react": "^13.0.3",
+    "html-to-image": "^1.11.13",
+    "next": "16.4.6",
+    "pg": "^8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "ws": "^8.23.1",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^24",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/ws": "^8.18.2",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.6",
+    "tailwindcss": "^4",
+    "typescript": "^5"
+  }
+}
