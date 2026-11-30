@@ -307,22 +307,105 @@ export function deleteEntity(doc: Doc, id: string): Doc {
 
 export function addColumn(doc: Doc, entityId: string, o: Partial<Column> = {}) {
   const col: Column = { ...EMPTY_COLUMN, name: "column", ...o, id: o.id ?? genId() };
-  return {
-    doc: {
-      ...doc,
-      entities: doc.entities.map((e) => (e.id === entityId ? { ...e, columns: [...e.columns, col] } : e)),
-    },
-    columnId: col.id,
+  const next = {
+    ...doc,
+    entities: doc.entities.map((e) => (e.id === entityId ? { ...e, columns: [...e.columns, col] } : e)),
   };
+  return { doc: col.isPK ? propagateKeys(next, entityId) : next, columnId: col.id };
 }
 
 export function updateColumn(doc: Doc, entityId: string, columnId: string, patch: Partial<Column>): Doc {
-  return {
+  const before = doc.entities.find((e) => e.id === entityId)?.columns.find((c) => c.id === columnId);
+  const next = {
     ...doc,
     entities: doc.entities.map((e) =>
       e.id === entityId ? { ...e, columns: e.columns.map((c) => (c.id === columnId ? { ...c, ...patch } : c)) } : e,
     ),
   };
+  // a key column changed: children's FK columns follow (type, size, name, added / removed key columns)
+  const keyChange = before && (before.isPK || patch.isPK) && ("isPK" in patch || "type" in patch || "size" in patch || "name" in patch);
+  if (!keyChange) return next;
+  const renames = new Map<string, { from: string; to: string }>();
+  if (before && patch.name !== undefined && patch.name !== before.name) renames.set(columnId, { from: before.name, to: patch.name });
+  return propagateKeys(next, entityId, renames);
+}
+
+/** Deterministic id of the FK column a relationship gets for a parent key column (same on every client). */
+export const fkColumnId = (relationshipId: string, parentColumnId: string) => `fk:${relationshipId}:${parentColumnId}`;
+
+/**
+ * Make every child FK follow its parent's key: same type / size as the referenced column, renamed along with it
+ * when it still carries the parent column's name, removed when the parent column is no longer a key, added for a
+ * new key column. Identifying relationships pass the change on to grandchildren.
+ * `renames`: parent column id -> old / new name, for the rename rule.
+ */
+export function propagateKeys(doc: Doc, startId: string, renames = new Map<string, { from: string; to: string }>()): Doc {
+  let d = doc;
+  const queue = [startId];
+  const seen = new Map<string, number>();
+  while (queue.length) {
+    const parentId = queue.shift() as string;
+    const n = (seen.get(parentId) ?? 0) + 1;
+    if (n > 3) continue; // identifying cycles: stop
+    seen.set(parentId, n);
+    const parent = d.entities.find((e) => e.id === parentId);
+    if (!parent) continue;
+    const keys = parent.columns.filter((c) => c.isPK);
+    const done: Relationship[] = [];
+    for (const rel of d.relationships) {
+      if (rel.sourceId !== parentId || done.some((x) => sharesFk(x, rel))) continue;
+      done.push(rel);
+      const flags = fkFlagsFromSides(relationshipSides(rel));
+      const prefix = rel.sourceId === rel.targetId ? "parent_" : "";
+      let childKeyChanged = false;
+      d = {
+        ...d,
+        entities: d.entities.map((e) => {
+          if (e.id !== rel.targetId) return e;
+          const updated = editChildColumns(e, rel.targetSubtypeId, (cols) => {
+            const owns = (c: Column) => isFkColumnOf(c, rel, d.relationships);
+            let changed = false;
+            const out: Column[] = [];
+            for (const c of cols) {
+              if (!owns(c)) {
+                out.push(c);
+                continue;
+              }
+              const ref = keys.find((k) => k.id === c.refColumnId);
+              if (!ref) {
+                changed = true; // the parent column is gone or no longer a key
+                if (c.isPK) childKeyChanged = true;
+                continue;
+              }
+              let name = c.name;
+              const rn = renames.get(ref.id);
+              if (rn) {
+                for (const p of ["", "parent_", `${parent.name}_`])
+                  if (c.name === p + rn.from) name = p + rn.to;
+              }
+              if (c.type !== ref.type || c.size !== ref.size || name !== c.name) {
+                changed = true;
+                if (c.isPK) childKeyChanged = true;
+                out.push({ ...c, type: ref.type, size: ref.size, name });
+              } else out.push(c);
+            }
+            const have = new Set(out.filter(owns).map((c) => c.refColumnId));
+            const missing = keys.filter((k) => !have.has(k.id));
+            if (missing.length) {
+              changed = true;
+              if (flags.isPK) childKeyChanged = true;
+              const fks = buildFkColumns({ ...parent, columns: missing }, parentId, flags, prefix, missing.map((k) => fkColumnId(rel.id, k.id)), rel.id);
+              return placeFkColumns(out, fks, parent.name);
+            }
+            return changed ? out : cols;
+          });
+          return updated === e ? e : pruneColumnRefs(updated);
+        }),
+      };
+      if (childKeyChanged && rel.targetId !== parentId) queue.push(rel.targetId);
+    }
+  }
+  return d;
 }
 
 /**
@@ -348,12 +431,14 @@ export function pruneColumnRefs(e: Entity): Entity {
 }
 
 export function deleteColumn(doc: Doc, entityId: string, columnId: string): Doc {
-  return {
+  const wasKey = doc.entities.find((e) => e.id === entityId)?.columns.find((c) => c.id === columnId)?.isPK;
+  const next = {
     ...doc,
     entities: doc.entities.map((e) =>
       e.id === entityId ? pruneColumnRefs({ ...e, columns: e.columns.filter((c) => c.id !== columnId) }) : e,
     ),
   };
+  return wasKey ? propagateKeys(next, entityId) : next;
 }
 
 export function moveColumn(doc: Doc, entityId: string, from: number, to: number): Doc {
