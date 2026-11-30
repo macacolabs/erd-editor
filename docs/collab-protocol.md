@@ -146,3 +146,13 @@ Older documents have FK columns without `fkRelationshipId`. The server links the
 time it loads such a diagram, as one logged `patch` op; opened files are linked on load in the editor.
 
 Connections are pinged every 30 s; one that does not answer within the next interval is closed.
+
+## Constraints, indexes and schemas
+
+`Entity` may carry `schema` (PostgreSQL schema / MySQL database), `uniques` (`{id, name?, columnIds}`), `checks`
+(`{id, name?, expression}`, written as SQL) and `indexes` (`{id, name?, unique?, columns: [{columnId, desc?}]}`).
+They refer to the entity's own columns; removing a column (directly, or with its relationship / parent entity)
+removes it from them, and an empty UNIQUE / index is dropped. They change through `updateEntity` (the whole array).
+Generated names (`uq_` / `ck_` / `ix_` / `ux_` / `fk_` + table + columns) are unique within the script and cut to
+63 bytes; typed names are used as written. Rules that DDL cannot express (subtype exclusivity, required subtype
+attributes in a single table, exclusive arcs) are listed above the SQL preview and written as `-- NOTE:` lines.

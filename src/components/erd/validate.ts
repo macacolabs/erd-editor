@@ -99,6 +99,14 @@ const checkSubtype = shape(subtypeFields, ["id", "name", "columns"]);
 const groupFields: Shape = { id, name: str(LIMIT.name), exclusive: bool, subtypes: list(checkSubtype) };
 const checkGroup = shape(groupFields, ["id", "name", "exclusive", "subtypes"]);
 
+const uniqueFields: Shape = { id, name: opt(str(128)), columnIds: list(id, 64) };
+const checkFields: Shape = { id, name: opt(str(128)), expression: str(4000) };
+const indexFields: Shape = {
+  id,
+  name: opt(str(128)),
+  unique: opt(bool),
+  columns: list(shape({ columnId: id, desc: opt(bool) }, ["columnId"]), 64),
+};
 const entityFields: Shape = {
   id,
   name: str(LIMIT.name),
@@ -107,10 +115,23 @@ const entityFields: Shape = {
   color: str(64),
   columns: list(checkColumn),
   subtypeGroups: opt(list(checkGroup, 100)),
+  schema: opt(str(128)),
+  uniques: opt(list(shape(uniqueFields, ["id", "columnIds"]), 200)),
+  checks: opt(list(shape(checkFields, ["id", "expression"]), 200)),
+  indexes: opt(list(shape(indexFields, ["id", "columns"]), 200)),
 };
 export const checkEntity = shape(entityFields, ["id", "name", "columns"]);
 const entityPatch = shape(
-  { name: entityFields.name, logicalName: entityFields.logicalName, description: entityFields.description, color: entityFields.color },
+  {
+    name: entityFields.name,
+    logicalName: entityFields.logicalName,
+    description: entityFields.description,
+    color: entityFields.color,
+    schema: entityFields.schema,
+    uniques: entityFields.uniques,
+    checks: entityFields.checks,
+    indexes: entityFields.indexes,
+  },
   [],
   true,
 );
@@ -182,6 +203,30 @@ export function validateDoc(doc: unknown): string | null {
     for (const c of cols) {
       if (colIds.has(c.id)) return fail(`entities[${i}]`, `duplicate column id ${c.id}`);
       colIds.add(c.id);
+    }
+    // constraints and indexes refer to the entity's own columns
+    const own = new Set(e.columns.map((c) => c.id));
+    const parts = new Set<string>();
+    const part = (pid: string, p: string) => {
+      if (parts.has(pid)) return fail(p, `duplicate id ${pid}`);
+      parts.add(pid);
+      return null;
+    };
+    for (const [j, u] of (e.uniques ?? []).entries()) {
+      const p = `entities[${i}].uniques[${j}]`;
+      const r0 = part(u.id, p);
+      if (r0) return r0;
+      for (const cid of u.columnIds) if (!own.has(cid)) return fail(p, `unknown column ${cid}`);
+    }
+    for (const [j, x] of (e.indexes ?? []).entries()) {
+      const p = `entities[${i}].indexes[${j}]`;
+      const r0 = part(x.id, p);
+      if (r0) return r0;
+      for (const ic of x.columns) if (!own.has(ic.columnId)) return fail(p, `unknown column ${ic.columnId}`);
+    }
+    for (const [j, ck] of (e.checks ?? []).entries()) {
+      const r0 = part(ck.id, `entities[${i}].checks[${j}]`);
+      if (r0) return r0;
     }
     for (const g of e.subtypeGroups ?? []) {
       const rg = unique(g.id, `entities[${i}].subtypeGroups`);

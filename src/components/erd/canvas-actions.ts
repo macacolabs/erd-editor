@@ -9,6 +9,7 @@ import { useT } from "./i18n";
 import { autoLayout } from "./layout";
 import { downloadSql, exportPng } from "./export";
 import { hasSubtypes, toPhysical } from "./subtype-physical";
+import { sqlNotes } from "./sql-notes";
 import { useSqlDialectStore } from "./notation";
 
 // xyflow v12 read numeric padding as a fraction of the bounds (zoom = size / (bounds * 1.3)).
@@ -43,8 +44,9 @@ export function useCanvasActions() {
     const { entities, relationships } = useErdStore.getState();
     try {
       let tables = entities;
+      let mode: "rollup" | "separate" = "rollup";
       if (hasSubtypes(entities)) {
-        const mode = await choiceDialog({
+        const picked = await choiceDialog({
           title: t("sqlMode.title"),
           message: t("sqlMode.message"),
           options: [
@@ -52,10 +54,11 @@ export function useCanvasActions() {
             { value: "separate", label: t("sqlMode.separate"), description: t("sqlMode.separateDesc") },
           ],
         });
-        if (mode !== "rollup" && mode !== "separate") return;
+        if (picked !== "rollup" && picked !== "separate") return;
+        mode = picked;
         tables = toPhysical(entities, relationships, mode);
       }
-      downloadSql(tables, t, useSqlDialectStore.getState().dialect, relationships);
+      downloadSql(tables, t, useSqlDialectStore.getState().dialect, relationships, sqlNotes(entities, relationships, mode));
     } catch (e) {
       void alertDialog(errMsg(e), t("canvas.sqlFailed"));
     }

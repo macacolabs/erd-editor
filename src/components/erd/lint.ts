@@ -77,6 +77,32 @@ export function lintDoc(doc: Pick<Doc, "entities" | "relationships">): Problem[]
     if (autos.length > 1)
       push({ severity: "warning", code: "lint.autoIncMultiple", vars: { name: e.name, n: autos.length }, entityId: e.id, where: e.name });
 
+    // UNIQUE / CHECK / index definitions
+    const colById = new Map(e.columns.map((c) => [c.id, c]));
+    const pkKey = e.columns.filter((c) => c.isPK).map((c) => c.id).sort().join(",");
+    const cnames = new Map<string, number>();
+    for (const x of [...(e.uniques ?? []), ...(e.checks ?? []), ...(e.indexes ?? [])])
+      if (x.name?.trim()) cnames.set(x.name.trim().toLowerCase(), (cnames.get(x.name.trim().toLowerCase()) ?? 0) + 1);
+    for (const [n, k] of cnames)
+      if (k > 1) push({ severity: "error", code: "lint.duplicateConstraintName", vars: { name: n }, entityId: e.id, where: `${e.name}.${n}` });
+    for (const u of e.uniques ?? []) {
+      const label = u.name || u.columnIds.map((id) => colById.get(id)?.name ?? "?").join(", ");
+      if (u.columnIds.length === 0) push({ severity: "warning", code: "lint.emptyUnique", vars: {}, entityId: e.id, where: e.name });
+      else if (pkKey && [...u.columnIds].sort().join(",") === pkKey)
+        push({ severity: "info", code: "lint.uniqueSameAsPk", vars: { name: label }, entityId: e.id, where: `${e.name} (${label})` });
+    }
+    for (const ck of e.checks ?? [])
+      if (!ck.expression.trim()) push({ severity: "warning", code: "lint.emptyCheck", vars: {}, entityId: e.id, where: e.name });
+    for (const x of e.indexes ?? []) {
+      if (x.columns.length === 0) push({ severity: "warning", code: "lint.emptyIndex", vars: {}, entityId: e.id, where: e.name });
+    }
+    const keyed = [...(e.uniques ?? []).flatMap((u) => u.columnIds), ...(e.indexes ?? []).flatMap((x) => x.columns.map((c) => c.columnId))];
+    for (const id of new Set(keyed)) {
+      const c = colById.get(id);
+      if (c && ["TEXT", "BLOB", "JSON"].includes(c.type))
+        push({ severity: "warning", code: "lint.indexLongType", vars: { name: c.name, type: c.type }, entityId: e.id, where: `${e.name}.${c.name}` });
+    }
+
     const seen = new Map<string, number>();
     for (const c of e.columns) seen.set(c.name.toLowerCase(), (seen.get(c.name.toLowerCase()) ?? 0) + 1);
     for (const [n, k] of seen)

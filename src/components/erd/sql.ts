@@ -147,6 +147,40 @@ function orderByDependency(entities: Entity[]): Entity[] {
   return out;
 }
 
+/** Identifier limit: PostgreSQL 63 bytes, MySQL 64 characters. Cut on a UTF-8 byte budget. */
+const NAME_BYTES = 63;
+function fitName(s: string): string {
+  let out = "";
+  let bytes = 0;
+  for (const ch of s) {
+    const b = new TextEncoder().encode(ch).length;
+    if (bytes + b > NAME_BYTES) break;
+    out += ch;
+    bytes += b;
+  }
+  return out;
+}
+
+/**
+ * Generated constraint / index names, unique within the script (MySQL wants FK and CHECK names unique per
+ * database, PostgreSQL wants index names unique per schema).
+ */
+export function nameAllocator() {
+  const used = new Set<string>();
+  return (base: string): string => {
+    let name = fitName(base);
+    for (let i = 2; used.has(name.toLowerCase()); i++) {
+      const suffix = `_${i}`;
+      // keep the suffix: shorten the base only as much as the byte budget needs
+      let stem = fitName(base);
+      while (stem && new TextEncoder().encode(stem + suffix).length > NAME_BYTES) stem = [...stem].slice(0, -1).join("");
+      name = stem + suffix;
+    }
+    used.add(name.toLowerCase());
+    return name;
+  };
+}
+
 interface ForeignKey {
   name: string;
   table: Entity;
@@ -163,9 +197,13 @@ interface ForeignKey {
  * Columns without that link (older files, subtype tables) are grouped per parent table, starting a new
  * constraint whenever a parent column would repeat.
  */
-export function foreignKeys(ordered: Entity[], byId: Map<string, Entity>, relationships: Relationship[] = []): ForeignKey[] {
+export function foreignKeys(
+  ordered: Entity[],
+  byId: Map<string, Entity>,
+  relationships: Relationship[] = [],
+  alloc: (base: string) => string = nameAllocator(),
+): ForeignKey[] {
   const rels = new Map(relationships.map((r) => [r.id, r]));
-  const names = new Set<string>();
   const out: ForeignKey[] = [];
   for (const e of ordered) {
     const groups = new Map<string, { parent: Entity; cols: Column[]; rel?: Relationship }>();
@@ -187,9 +225,7 @@ export function foreignKeys(ordered: Entity[], byId: Map<string, Entity>, relati
       // constraint column order = the parent's key order
       const pos = (c: Column) => parent.columns.findIndex((pc) => pc.id === c.refColumnId);
       const sorted = [...cols].sort((a, b) => pos(a) - pos(b));
-      let name = `fk_${e.name}_${parent.name}`;
-      for (let i = 2; names.has(name); i++) name = `fk_${e.name}_${parent.name}_${i}`;
-      names.add(name);
+      const name = alloc(`fk_${e.name}_${parent.name}`);
       out.push({
         name,
         table: e,
@@ -211,16 +247,30 @@ const tableComment = (e: Entity) => [e.logicalName?.trim(), e.description?.trim(
  * `header`: first comment line (already localized), e.g. "-- Exported … (2026-01-01)".
  * `relationships`: supply ON DELETE / ON UPDATE of each FK constraint.
  */
-export function buildSql(entities: Entity[], dialect: SqlDialect, header: string, relationships: Relationship[] = []): string {
+export function buildSql(
+  entities: Entity[],
+  dialect: SqlDialect,
+  header: string,
+  relationships: Relationship[] = [],
+  notes: string[] = [],
+): string {
   const d = DIALECTS[dialect];
   const byId = new Map(entities.map((e) => [e.id, e]));
   const ordered = orderByDependency(entities);
-  const fks = foreignKeys(ordered, byId, relationships);
+  const alloc = nameAllocator();
+  // names the user typed are kept as they are; generated ones avoid them
+  for (const e of entities)
+    for (const x of [...(e.uniques ?? []), ...(e.checks ?? []), ...(e.indexes ?? [])]) if (x.name?.trim()) alloc(x.name.trim());
+  const fks = foreignKeys(ordered, byId, relationships, alloc);
   const q = d.ident;
+  /** schema-qualified table name */
+  const tn = (e: Entity) => (e.schema?.trim() ? `${q(e.schema.trim())}.${q(e.name)}` : q(e.name));
+  const colName = (e: Entity, id: string) => e.columns.find((c) => c.id === id)?.name;
+  const named = (given: string | undefined, base: string) => (given?.trim() ? given.trim() : alloc(base));
   const actions = (fk: ForeignKey) =>
     `${fk.onDelete && fk.onDelete !== "NO ACTION" ? ` ON DELETE ${fk.onDelete}` : ""}${fk.onUpdate && fk.onUpdate !== "NO ACTION" ? ` ON UPDATE ${fk.onUpdate}` : ""}`;
   const fkClause = (fk: ForeignKey) =>
-    `FOREIGN KEY (${fk.cols.map((c) => q(c.name)).join(", ")}) REFERENCES ${q(fk.parent.name)} (${fk.refCols.map((c) => q(c.name)).join(", ")})${actions(fk)}`;
+    `FOREIGN KEY (${fk.cols.map((c) => q(c.name)).join(", ")}) REFERENCES ${tn(fk.parent)} (${fk.refCols.map((c) => q(c.name)).join(", ")})${actions(fk)}`;
 
   const columnDef = (c: Column) => {
     const parts = [q(c.name), d.type(c)];
@@ -235,29 +285,77 @@ export function buildSql(entities: Entity[], dialect: SqlDialect, header: string
     return parts.join(" ");
   };
 
+  const indexes: string[] = [];
   const tables = ordered.map((e) => {
     const lines = e.columns.map((c) => `  ${columnDef(c)}`);
     const pks = e.columns.filter((c) => c.isPK);
     if (pks.length > 0) lines.push(`  PRIMARY KEY (${pks.map((c) => q(c.name)).join(", ")})`);
+    for (const u of e.uniques ?? []) {
+      const cols = u.columnIds.map((id) => colName(e, id)).filter((x): x is string => !!x);
+      if (cols.length === 0) continue;
+      lines.push(`  CONSTRAINT ${q(named(u.name, `uq_${e.name}_${cols.join("_")}`))} UNIQUE (${cols.map(q).join(", ")})`);
+    }
+    (e.checks ?? []).forEach((ck, i) => {
+      const expr = ck.expression.trim();
+      if (expr) lines.push(`  CONSTRAINT ${q(named(ck.name, `ck_${e.name}_${i + 1}`))} CHECK (${expr})`);
+    });
+    for (const x of e.indexes ?? []) {
+      const cols = x.columns
+        .map((ic) => ({ name: colName(e, ic.columnId), desc: !!ic.desc }))
+        .filter((c): c is { name: string; desc: boolean } => !!c.name);
+      if (cols.length === 0) continue;
+      const name = named(x.name, `${x.unique ? "ux" : "ix"}_${e.name}_${cols.map((c) => c.name).join("_")}`);
+      indexes.push(
+        `CREATE ${x.unique ? "UNIQUE " : ""}INDEX ${q(name)} ON ${tn(e)} (${cols.map((c) => `${q(c.name)}${c.desc ? " DESC" : ""}`).join(", ")});`,
+      );
+    }
     if (dialect === "mysql") {
       for (const fk of fks.filter((f) => f.table === e)) lines.push(`  CONSTRAINT ${q(fk.name)} ${fkClause(fk)}`);
       const opts = ["ENGINE=InnoDB", "DEFAULT CHARSET=utf8mb4"];
       const comment = tableComment(e);
       if (comment) opts.push(`COMMENT=${d.str(comment)}`);
-      return `CREATE TABLE ${q(e.name)} (\n${lines.join(",\n")}\n) ${opts.join(" ")};`;
+      return `CREATE TABLE ${tn(e)} (\n${lines.join(",\n")}\n) ${opts.join(" ")};`;
     }
     const comments: string[] = [];
     const tc = tableComment(e);
-    if (tc) comments.push(`COMMENT ON TABLE ${q(e.name)} IS ${d.str(tc)};`);
+    if (tc) comments.push(`COMMENT ON TABLE ${tn(e)} IS ${d.str(tc)};`);
     for (const c of e.columns)
-      if (c.logicalName?.trim()) comments.push(`COMMENT ON COLUMN ${q(e.name)}.${q(c.name)} IS ${d.str(c.logicalName.trim())};`);
-    return [`CREATE TABLE ${q(e.name)} (\n${lines.join(",\n")}\n);`, ...comments].join("\n");
+      if (c.logicalName?.trim()) comments.push(`COMMENT ON COLUMN ${tn(e)}.${q(c.name)} IS ${d.str(c.logicalName.trim())};`);
+    return [`CREATE TABLE ${tn(e)} (\n${lines.join(",\n")}\n);`, ...comments].join("\n");
   });
 
+  const schemas = [...new Set(entities.map((e) => e.schema?.trim()).filter((s): s is string => !!s))];
+  const noteLines = notes.map((n) => `-- NOTE: ${n.replace(/\n/g, " ")}`);
+  const head = [header, dialect === "mysql" ? "-- Target: MySQL 8.x" : "-- Target: PostgreSQL 13+", ...noteLines, ""];
+  const extra = (list: string[]) => (list.length ? ["", ...list] : []);
+
   if (dialect === "mysql")
-    return [header, "-- Target: MySQL 8.x", "", "SET FOREIGN_KEY_CHECKS = 0;", "", tables.join("\n\n"), "", "SET FOREIGN_KEY_CHECKS = 1;", ""].join("\n");
+    return [
+      ...head,
+      ...schemas.map((s) => `CREATE DATABASE IF NOT EXISTS ${q(s)} DEFAULT CHARACTER SET utf8mb4;`),
+      ...(schemas.length ? [""] : []),
+      "SET FOREIGN_KEY_CHECKS = 0;",
+      "",
+      tables.join("\n\n"),
+      ...extra(indexes),
+      "",
+      "SET FOREIGN_KEY_CHECKS = 1;",
+      "",
+    ].join("\n");
 
   // PostgreSQL: create every table first, then add foreign keys, so circular references also work.
-  const alters = fks.map((fk) => `ALTER TABLE ${q(fk.table.name)} ADD CONSTRAINT ${q(fk.name)} ${fkClause(fk)};`);
-  return [header, "-- Target: PostgreSQL 13+", "", "BEGIN;", "", tables.join("\n\n"), ...(alters.length ? ["", ...alters] : []), "", "COMMIT;", ""].join("\n");
+  const alters = fks.map((fk) => `ALTER TABLE ${tn(fk.table)} ADD CONSTRAINT ${q(fk.name)} ${fkClause(fk)};`);
+  return [
+    ...head,
+    "BEGIN;",
+    "",
+    ...schemas.map((s) => `CREATE SCHEMA IF NOT EXISTS ${q(s)};`),
+    ...(schemas.length ? [""] : []),
+    tables.join("\n\n"),
+    ...extra(indexes),
+    ...extra(alters),
+    "",
+    "COMMIT;",
+    "",
+  ].join("\n");
 }

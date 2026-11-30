@@ -242,7 +242,7 @@ function editChildColumns(e: Entity, subtypeId: string | undefined, fn: (cols: C
 function dropFksTo(e: Entity, refEntityId: string): Entity {
   const keep = (cols: Column[]) => cols.filter((c) => !(c.isFK && c.refEntityId === refEntityId));
   const own = keep(e.columns);
-  const next = own.length === e.columns.length ? e : { ...e, columns: own };
+  const next = own.length === e.columns.length ? e : pruneColumnRefs({ ...e, columns: own });
   return mapSubtypes(next, (s) => {
     const cols = keep(s.columns);
     return cols.length === s.columns.length ? s : { ...s, columns: cols };
@@ -325,11 +325,33 @@ export function updateColumn(doc: Doc, entityId: string, columnId: string, patch
   };
 }
 
+/**
+ * Drop references to columns the entity no longer has from its UNIQUE constraints and indexes
+ * (ones left without columns go too). Returns `e` itself when nothing refers to a missing column.
+ */
+export function pruneColumnRefs(e: Entity): Entity {
+  if (!e.uniques?.length && !e.indexes?.length) return e;
+  const own = new Set(e.columns.map((c) => c.id));
+  const badU = e.uniques?.some((u) => u.columnIds.some((x) => !own.has(x)));
+  const badI = e.indexes?.some((x) => x.columns.some((c) => !own.has(c.columnId)));
+  if (!badU && !badI) return e;
+  const out: Entity = { ...e };
+  if (badU && e.uniques)
+    out.uniques = e.uniques
+      .map((u) => ({ ...u, columnIds: u.columnIds.filter((x) => own.has(x)) }))
+      .filter((u) => u.columnIds.length > 0);
+  if (badI && e.indexes)
+    out.indexes = e.indexes
+      .map((x) => ({ ...x, columns: x.columns.filter((c) => own.has(c.columnId)) }))
+      .filter((x) => x.columns.length > 0);
+  return out;
+}
+
 export function deleteColumn(doc: Doc, entityId: string, columnId: string): Doc {
   return {
     ...doc,
     entities: doc.entities.map((e) =>
-      e.id === entityId ? { ...e, columns: e.columns.filter((c) => c.id !== columnId) } : e,
+      e.id === entityId ? pruneColumnRefs({ ...e, columns: e.columns.filter((c) => c.id !== columnId) }) : e,
     ),
   };
 }
@@ -547,10 +569,12 @@ export function deleteRelationship(doc: Doc, relId: string) {
       ...doc,
       entities: doc.entities.map((e) =>
         e.id === rel.targetId
-          ? editChildColumns(e, rel.targetSubtypeId, (cols) =>
-              heir
-                ? cols.map((c) => (owns(c) && c.fkRelationshipId === rel.id ? { ...c, fkRelationshipId: heir.id } : c))
-                : cols.filter((c) => !drop(c)),
+          ? pruneColumnRefs(
+              editChildColumns(e, rel.targetSubtypeId, (cols) =>
+                heir
+                  ? cols.map((c) => (owns(c) && c.fkRelationshipId === rel.id ? { ...c, fkRelationshipId: heir.id } : c))
+                  : cols.filter((c) => !drop(c)),
+              ),
             )
           : e,
       ),
@@ -729,8 +753,20 @@ export function deleteMemo(doc: Doc, id: string): Doc {
 // Subtype and arc fields are optional, so files without them still load
 // (subtype lines then attach to the supertype box).
 function pickEntity(e: Entity): Entity {
-  const { id, name, logicalName, description, color, columns, subtypeGroups } = e;
-  return { id, name, logicalName, description, color, columns, ...(subtypeGroups?.length ? { subtypeGroups } : {}) };
+  const { id, name, logicalName, description, color, columns, subtypeGroups, schema, uniques, checks, indexes } = e;
+  return {
+    id,
+    name,
+    logicalName,
+    description,
+    color,
+    columns,
+    ...(subtypeGroups?.length ? { subtypeGroups } : {}),
+    ...(schema?.trim() ? { schema } : {}),
+    ...(uniques?.length ? { uniques } : {}),
+    ...(checks?.length ? { checks } : {}),
+    ...(indexes?.length ? { indexes } : {}),
+  };
 }
 
 function pickRelationship(r: Relationship): Relationship {

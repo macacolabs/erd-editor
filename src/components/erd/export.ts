@@ -4,6 +4,7 @@ import { toPng } from "html-to-image";
 import { getT, type TFn } from "./i18n";
 import type { Entity, Relationship } from "./types";
 import { buildSql, type SqlDialect } from "./sql";
+import type { SqlNote } from "./sql-notes";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -34,14 +35,26 @@ export async function exportPng(nodes: Node[]): Promise<void> {
 }
 
 /** DDL for all entities in the chosen dialect, with a localized header line. */
-export function generateSql(entities: Entity[], t: TFn, dialect: SqlDialect = "mysql", relationships: Relationship[] = []): string {
-  return buildSql(entities, dialect, t("sql.header", { date: today() }), relationships);
+export function generateSql(
+  entities: Entity[],
+  t: TFn,
+  dialect: SqlDialect = "mysql",
+  relationships: Relationship[] = [],
+  notes: SqlNote[] = [],
+): string {
+  return buildSql(entities, dialect, t("sql.header", { date: today() }), relationships, notes.map((n) => t(n.key, n.vars)));
 }
 
 /** Download the DDL as erd-YYYY-MM-DD-<dialect>.sql. */
-export function downloadSql(entities: Entity[], t: TFn, dialect: SqlDialect = "mysql", relationships: Relationship[] = []): void {
+export function downloadSql(
+  entities: Entity[],
+  t: TFn,
+  dialect: SqlDialect = "mysql",
+  relationships: Relationship[] = [],
+  notes: SqlNote[] = [],
+): void {
   if (entities.length === 0) return;
-  const sql = generateSql(entities, t, dialect, relationships);
+  const sql = generateSql(entities, t, dialect, relationships, notes);
   const blob = new Blob([sql], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

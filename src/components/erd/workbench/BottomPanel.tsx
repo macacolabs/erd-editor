@@ -8,6 +8,7 @@ import { generateSql } from "../export";
 import { DIALECT_LABEL, SQL_DIALECTS } from "../sql";
 import { useSqlDialectStore } from "../notation";
 import { hasSubtypes, toPhysical, type SubtypeMode } from "../subtype-physical";
+import { sqlNotes } from "../sql-notes";
 import { useCanvasActions } from "../canvas-actions";
 import { useWorkbenchStore, type PanelTab } from "../workbench";
 
@@ -93,10 +94,11 @@ function SqlView() {
   const setDialect = useSqlDialectStore((s) => s.setDialect);
   const [copied, setCopied] = useState(false);
   const withSubtypes = hasSubtypes(entities);
+  const notes = useMemo(() => sqlNotes(entities, relationships, mode), [entities, relationships, mode]);
   const sql = useMemo(() => {
     if (entities.length === 0) return "";
     const tables = withSubtypes ? toPhysical(entities, relationships, mode) : entities;
-    // drop the dated header line so the preview does not churn
+    // drop the dated header line so the preview does not churn; notes are shown above the SQL instead
     return generateSql(tables, t, dialect, relationships).split("\n").slice(1).join("\n").trim();
   }, [entities, relationships, mode, withSubtypes, t, dialect]);
   const seg = (on: boolean) =>
@@ -134,6 +136,18 @@ function SqlView() {
           {t(copied ? "sqlPreview.copied" : "sqlPreview.copy")}
         </button>
       </div>
+      {notes.length > 0 && entities.length > 0 && (
+        <ul className="shrink-0 max-h-[72px] overflow-y-auto custom-scrollbar m-0 mx-4 mb-1 px-2 py-1 list-none rounded border border-outline-variant text-[12px] text-on-surface-variant" data-testid="sql-notes">
+          {notes.map((n, i) => (
+            <li key={i} className="flex gap-1.5 leading-[18px]">
+              <span className="material-symbols-outlined text-[14px] leading-[18px]" style={{ color: "var(--erd-info)" }}>
+                info
+              </span>
+              {t(n.key, n.vars)}
+            </li>
+          ))}
+        </ul>
+      )}
       <pre
         className="flex-1 min-h-0 m-0 px-4 pb-3 overflow-auto custom-scrollbar font-mono text-[12px] leading-[18px] text-on-surface whitespace-pre"
         data-testid="sql-preview"

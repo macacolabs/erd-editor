@@ -110,4 +110,36 @@ cyc = applyOp(cyc, "addRelationship", ["b", "a", "ONE_TO_MANY_OPTIONAL", null, {
 cyc = applyOp(cyc, "addRelationship", ["b", "b", "ONE_TO_MANY_OPTIONAL", null, { relationshipId: "x3", fkColumnIds: ["k3"] }, null]);
 assert.equal(mysql(`${ddl(cyc.entities, cyc.relationships)}\nSELECT COUNT(*) FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE();`), "3");
 
+// ---- schemas (databases), composite UNIQUE, CHECK, indexes with DESC ----
+let m: any = D.addEntity(empty, { id: "u", name: "users", columns: [col("u1", "user_id", { isPK: true })] }).doc;
+m = D.addEntity(m, {
+  id: "l",
+  name: "order_line",
+  columns: [col("l1", "line_id", { isPK: true }), col("l2", "order_no"), col("l3", "line_no"), col("l4", "price", { type: "DECIMAL", size: "10,2" }), col("l5", "sku", { type: "VARCHAR", size: "20" })],
+}).doc;
+m = applyOp(m, "addRelationship", ["u", "l", "ONE_TO_MANY_NON_IDENTIFYING", null, { relationshipId: "r", fkColumnIds: ["l6"] }, null]);
+m = applyOp(m, "updateEntity", ["u", { schema: "erd_core" }]);
+m = applyOp(m, "updateEntity", [
+  "l",
+  {
+    schema: "erd_sales",
+    uniques: [{ id: "q1", columnIds: ["l2", "l3"] }],
+    checks: [{ id: "k1", expression: "price >= 0" }],
+    indexes: [{ id: "i1", columns: [{ columnId: "l5" }, { columnId: "l4", desc: true }] }, { id: "i2", unique: true, columns: [{ columnId: "l5" }, { columnId: "l6" }] }],
+  },
+]);
+const reset = "DROP DATABASE IF EXISTS erd_sales; DROP DATABASE IF EXISTS erd_core;"; // referencing schema first
+const mSql = `${reset}\n${ddl(m.entities, m.relationships)}`;
+const ix = mysql(`${mSql}
+INSERT INTO erd_core.users VALUES (1);
+INSERT INTO erd_sales.order_line VALUES (1, 100, 1, 9.5, 'A', 1);
+SELECT index_name, GROUP_CONCAT(CONCAT(column_name, ':', collation) ORDER BY seq_in_index) FROM information_schema.statistics
+ WHERE table_schema = 'erd_sales' AND index_name LIKE 'i%' OR (table_schema = 'erd_sales' AND index_name LIKE 'ux%') GROUP BY index_name ORDER BY index_name;
+${reset}`);
+assert.deepEqual(ix.split("\n"), ["ix_order_line_sku_price\tsku:A,price:D", "ux_order_line_sku_user_id\tsku:A,user_id:A"], "index columns, order and DESC");
+assert.throws(() => mysql(`${mSql}\nINSERT INTO erd_core.users VALUES (1); INSERT INTO erd_sales.order_line VALUES (1, 100, 1, 1, 'A', 1), (2, 100, 1, 1, 'B', 1);`), /Duplicate entry/, "composite UNIQUE");
+assert.throws(() => mysql(`${mSql}\nINSERT INTO erd_core.users VALUES (1); INSERT INTO erd_sales.order_line VALUES (1, 100, 1, -1, 'A', 1);`), /Check constraint 'ck_order_line_1' is violated/, "CHECK");
+assert.throws(() => mysql(`${mSql}\nINSERT INTO erd_sales.order_line VALUES (1, 100, 1, 1, 'A', 9);`), /foreign key constraint fails/, "FK across schemas");
+mysql(reset);
+
 console.log("mysql execution tests: all passed");

@@ -11,6 +11,7 @@ import type { Column } from "./types";
 
 const INTEGER_TYPES = new Set(["INT", "BIGINT", "SMALLINT", "TINYINT"]);
 import { SubtypeSection } from "./SubtypeSection";
+import { ConstraintsSection } from "./ConstraintsSection";
 
 export function EntityEditor() {
   const t = useT();
@@ -67,6 +68,18 @@ export function EntityEditor() {
               type="text"
               value={entity.name}
               onChange={(e) => updateEntity(entity.id, { name: e.target.value })}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label className="font-mono text-[11px] text-on-surface-variant uppercase tracking-wider">{t("entity.schema")}</label>
+            <input
+              className="bg-input-bg border border-outline-variant rounded px-3 py-2 text-on-surface font-mono text-xs focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/50 transition-all"
+              type="text"
+              placeholder={t("entity.schemaPlaceholder")}
+              value={entity.schema ?? ""}
+              maxLength={128}
+              data-testid="entity-schema"
+              onChange={(e) => updateEntity(entity.id, { schema: e.target.value })}
             />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -143,6 +156,8 @@ export function EntityEditor() {
             ))}
           </div>
         </div>
+        <div className="w-full h-px bg-outline-variant/50" />
+        <ConstraintsSection entity={entity} />
         <div className="w-full h-px bg-outline-variant/50" />
         <SubtypeSection entity={entity} />
       </div>

@@ -47,6 +47,42 @@ export interface Entity {
   columns: Column[];
   /** Barker-style subtype partitions drawn inside the supertype. */
   subtypeGroups?: SubtypeGroup[];
+  /** Database schema (PostgreSQL schema / MySQL database); empty = the connection's default. */
+  schema?: string;
+  /** UNIQUE constraints over one or more of the entity's own columns (single-column ones may also use `isUnique`). */
+  uniques?: UniqueConstraint[];
+  /** CHECK constraints (the expression is written as SQL). */
+  checks?: CheckConstraint[];
+  /** Indexes; column order matters. */
+  indexes?: TableIndex[];
+}
+
+export interface UniqueConstraint {
+  id: string;
+  /** constraint name; empty = generated (`uq_<table>_<columns>`) */
+  name?: string;
+  columnIds: string[];
+}
+
+export interface CheckConstraint {
+  id: string;
+  /** constraint name; empty = generated (`ck_<table>_<n>`) */
+  name?: string;
+  /** SQL boolean expression, e.g. `price >= 0` */
+  expression: string;
+}
+
+export interface IndexColumn {
+  columnId: string;
+  desc?: boolean;
+}
+
+export interface TableIndex {
+  id: string;
+  /** index name; empty = generated (`ix_<table>_<columns>`) */
+  name?: string;
+  unique?: boolean;
+  columns: IndexColumn[];
 }
 
 /** A subtype nested in its supertype; it inherits the supertype's identifier. */
