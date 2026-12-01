@@ -65,6 +65,30 @@ PGlite: stop the server, move `data/pglite` aside, unpack the archive into `data
 A single diagram can be brought back without a full restore: open it, then History → pick a version → Restore,
 or Trash → Restore for a deleted diagram.
 
+## Changing an existing database
+
+The editor reads DDL and writes ALTER scripts; it never connects to your database.
+
+- **File → Import SQL DDL** opens `CREATE TABLE` statements (MySQL or PostgreSQL, including
+  `mysqldump --no-data` and `pg_dump --schema-only` output) as a new diagram. Foreign keys that reference a
+  primary key become relationships; views, functions, triggers, expression indexes and `UNSIGNED` are listed as
+  skipped.
+- **File → Compare with database** takes the same kind of dump of the live database and shows what differs from
+  the diagram, with the ALTER script that brings the database up to date. Tables and columns are matched by name
+  here, so a rename shows as drop + add: edit the script, or rename in the database first.
+- **History → Compare** shows the changes from a saved version to the current diagram. Versions keep their ids,
+  so renames are recognized and become `RENAME` statements.
+
+Each change is marked safe, caution (can fail on existing rows: NOT NULL, UNIQUE, CHECK, FK) or danger (data is
+lost or may be cut: dropped tables and columns, narrowing or different types). The script assumes the database was
+created from the older model by this editor (constraint names come from that model). MySQL runs DDL
+statement by statement without rollback; PostgreSQL scripts are wrapped in one transaction. Review the script and
+back up before running it.
+
+Known gaps: CHECK expressions are compared loosely (quotes, outer parentheses and constant casts such as
+`(0)::numeric` are ignored), but a database that rewrites an expression further shows it as changed; changing the
+type of a column referenced by a MySQL FK needs the FK dropped first; enum / custom types are kept as written.
+
 ## Upgrading
 
 `npm run build && npm start`. Schema migrations run at start inside a transaction each; a failing migration stops
@@ -81,3 +105,10 @@ MYSQL_TEST_CONTAINER=erd-mysql-test npm test        # MYSQL_TEST_PASSWORD if not
 ```
 
 Without `MYSQL_TEST_CONTAINER` the MySQL test is skipped.
+
+The same for PostgreSQL (reads real `pg_dump` output back and runs ALTER scripts on rows):
+
+```sh
+docker run -d --name erd-pg-test -e POSTGRES_PASSWORD=erdtest postgres:17-alpine
+PG_TEST_CONTAINER=erd-pg-test npm test postgres
+```

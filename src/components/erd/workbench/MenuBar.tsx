@@ -17,6 +17,7 @@ import { DIALECT_LABEL, SQL_DIALECTS } from "../sql";
 import { useCanvasActions } from "../canvas-actions";
 import { exportDiagramJson, readDiagramFile } from "../file-io";
 import { useWorkbenchStore } from "../workbench";
+import { useSchemaToolStore } from "../SchemaTools";
 import { participantColor } from "./participants";
 
 const FILE_INPUT_ID = "erd-open-file";
@@ -161,6 +162,7 @@ export function MenuBar() {
       items: [
         { label: t("menu.newDiagram"), onClick: () => void useDiagramStore.getState().startNew(), disabled: readOnly },
         { label: t("menu.openFile"), onClick: () => document.getElementById(FILE_INPUT_ID)?.click(), disabled: readOnly },
+        { label: t("menu.importDdl"), onClick: () => useSchemaToolStore.getState().open({ kind: "import" }), disabled: readOnly },
         "separator",
         {
           label: t(currentId === null ? "toolbar.saveDbNew" : "toolbar.saveDbOverwrite"),
@@ -179,6 +181,7 @@ export function MenuBar() {
           },
           disabled: entityCount === 0,
         })),
+        { label: t("menu.compareDb"), onClick: () => useSchemaToolStore.getState().open({ kind: "db" }), disabled: entityCount === 0 },
       ],
     },
     {

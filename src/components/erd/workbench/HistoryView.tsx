@@ -5,6 +5,7 @@ import { api, errorMessage, type DiagramVersion, type TrashedDiagram } from "../
 import { alertDialog, confirmDialog, promptDialog, useAuthStore, useDiagramStore } from "../app-stores";
 import { useCollabStore } from "../collab";
 import { useLocaleStore, useT } from "../i18n";
+import { useSchemaToolStore } from "../SchemaTools";
 
 const btn =
   "h-6 px-2 rounded text-[12px] text-primary hover:bg-selection cursor-pointer disabled:opacity-40 disabled:cursor-default shrink-0";
@@ -68,6 +69,16 @@ function Versions({ diagramId }: { diagramId: number }) {
     }
   };
 
+  const compare = async (v: DiagramVersion) => {
+    try {
+      const full = await api.getVersion(diagramId, v.id);
+      const label = `${v.label || t(`history.reason.${v.reason}`)} · ${fmt(v.created_at)}`;
+      useSchemaToolStore.getState().open({ kind: "version", label, file: full.data });
+    } catch (e) {
+      await alertDialog(errorMessage(e));
+    }
+  };
+
   return (
     <div className="flex flex-col gap-1" data-testid="history-versions">
       <div className="flex items-center gap-2">
@@ -94,6 +105,9 @@ function Versions({ diagramId }: { diagramId: number }) {
                 {v.username ? ` · ${v.username}` : ""}
               </span>
             </span>
+            <button className={`${btn} opacity-0 group-hover:opacity-100 focus:opacity-100`} onClick={() => void compare(v)} data-testid="history-compare">
+              {t("history.compare")}
+            </button>
             <button className={`${btn} opacity-0 group-hover:opacity-100 focus:opacity-100`} onClick={() => void restore(v)} disabled={busy}>
               {t("history.restore")}
             </button>

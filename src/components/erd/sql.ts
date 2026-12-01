@@ -181,7 +181,7 @@ export function nameAllocator() {
   };
 }
 
-interface ForeignKey {
+export interface ForeignKey {
   name: string;
   table: Entity;
   parent: Entity;
@@ -240,7 +240,169 @@ export function foreignKeys(
   return out;
 }
 
-const tableComment = (e: Entity) => [e.logicalName?.trim(), e.description?.trim()].filter(Boolean).join(" — ");
+export const tableComment = (e: Entity) => [e.logicalName?.trim(), e.description?.trim()].filter(Boolean).join(" — ");
+
+/** One column definition as written in CREATE TABLE / ADD COLUMN. */
+export function columnDef(c: Column, dialect: SqlDialect): string {
+  const d = DIALECTS[dialect];
+  const parts = [d.ident(c.name), d.type(c)];
+  const ai = d.autoIncrement(c);
+  if (ai && dialect === "postgresql") parts.push(ai);
+  parts.push(c.isNN || c.isPK ? "NOT NULL" : "NULL");
+  const def = defaultClause(c, dialect);
+  if (def) parts.push(def);
+  if (ai && dialect === "mysql") parts.push(ai);
+  if (c.isUnique && !c.isPK) parts.push("UNIQUE");
+  if (dialect === "mysql" && c.logicalName?.trim()) parts.push(`COMMENT ${d.str(c.logicalName.trim())}`);
+  return parts.join(" ");
+}
+
+export const quoteIdent = (s: string, dialect: SqlDialect) => DIALECTS[dialect].ident(s);
+export const quoteString = (s: string, dialect: SqlDialect) => DIALECTS[dialect].str(s);
+export const sqlType = (c: Column, dialect: SqlDialect) => DIALECTS[dialect].type(c);
+export const isAutoIncrement = (c: Column) => !!c.autoIncrement && INTEGER_TYPES.has(c.type);
+
+/** UNIQUE constraint as created (names are final: typed, or generated). */
+export interface PhysUnique {
+  name: string;
+  /** the user typed the name */
+  given: boolean;
+  columnIds: string[];
+  columns: string[];
+}
+export interface PhysCheck {
+  name: string;
+  given: boolean;
+  expression: string;
+}
+export interface PhysIndex {
+  name: string;
+  given: boolean;
+  unique: boolean;
+  columns: { columnId: string; name: string; desc: boolean; length?: number }[];
+}
+export interface PhysTable {
+  entity: Entity;
+  /** schema-qualified, quoted */
+  qname: string;
+  uniques: PhysUnique[];
+  checks: PhysCheck[];
+  indexes: PhysIndex[];
+}
+export interface PhysicalModel {
+  dialect: SqlDialect;
+  /** referenced tables first */
+  tables: PhysTable[];
+  fks: ForeignKey[];
+  schemas: string[];
+}
+
+/**
+ * Tables, constraints and indexes with their final names, as the DDL creates them. Names the user typed are
+ * kept; generated ones are made unique within the script. Shared by `buildSql` and the ALTER generator, so
+ * both name things the same way.
+ */
+export function physicalModel(entities: Entity[], dialect: SqlDialect, relationships: Relationship[] = []): PhysicalModel {
+  const q = DIALECTS[dialect].ident;
+  const byId = new Map(entities.map((e) => [e.id, e]));
+  const ordered = orderByDependency(entities);
+  const alloc = nameAllocator();
+  // names the user typed are kept as they are; generated ones avoid them
+  for (const e of entities)
+    for (const x of [...(e.uniques ?? []), ...(e.checks ?? []), ...(e.indexes ?? [])]) if (x.name?.trim()) alloc(x.name.trim());
+  const fks = foreignKeys(ordered, byId, relationships, alloc);
+  const named = (given: string | undefined, base: string) =>
+    given?.trim() ? { name: given.trim(), given: true } : { name: alloc(base), given: false };
+  const colName = (e: Entity, id: string) => e.columns.find((c) => c.id === id)?.name;
+
+  const tables = ordered.map((e): PhysTable => {
+    const uniques: PhysUnique[] = [];
+    for (const u of e.uniques ?? []) {
+      const ids = u.columnIds.filter((id) => colName(e, id) !== undefined);
+      if (ids.length === 0) continue;
+      const columns = ids.map((id) => colName(e, id) as string);
+      uniques.push({ ...named(u.name, `uq_${e.name}_${columns.join("_")}`), columnIds: ids, columns });
+    }
+    const checks: PhysCheck[] = [];
+    (e.checks ?? []).forEach((ck, i) => {
+      const expression = ck.expression.trim();
+      if (expression) checks.push({ ...named(ck.name, `ck_${e.name}_${i + 1}`), expression });
+    });
+    const indexes: PhysIndex[] = [];
+    for (const x of e.indexes ?? []) {
+      const columns = x.columns
+        .map((ic) => ({ columnId: ic.columnId, name: colName(e, ic.columnId) as string, desc: !!ic.desc, length: ic.length }))
+        .filter((c) => c.name !== undefined);
+      if (columns.length === 0) continue;
+      const n = named(x.name, `${x.unique ? "ux" : "ix"}_${e.name}_${columns.map((c) => c.name).join("_")}`);
+      indexes.push({ ...n, unique: !!x.unique, columns });
+    }
+    const qname = e.schema?.trim() ? `${q(e.schema.trim())}.${q(e.name)}` : q(e.name);
+    return { entity: e, qname, uniques, checks, indexes };
+  });
+  const schemas = [...new Set(entities.map((e) => e.schema?.trim()).filter((s): s is string => !!s))];
+  return { dialect, tables, fks, schemas };
+}
+
+const fkActions = (fk: ForeignKey) =>
+  `${fk.onDelete && fk.onDelete !== "NO ACTION" ? ` ON DELETE ${fk.onDelete}` : ""}${fk.onUpdate && fk.onUpdate !== "NO ACTION" ? ` ON UPDATE ${fk.onUpdate}` : ""}`;
+
+const qualified = (e: Entity, dialect: SqlDialect) => {
+  const q = DIALECTS[dialect].ident;
+  return e.schema?.trim() ? `${q(e.schema.trim())}.${q(e.name)}` : q(e.name);
+};
+
+/** `FOREIGN KEY (…) REFERENCES parent (…) [ON DELETE …]` */
+export function fkClause(fk: ForeignKey, dialect: SqlDialect): string {
+  const q = DIALECTS[dialect].ident;
+  return `FOREIGN KEY (${fk.cols.map((c) => q(c.name)).join(", ")}) REFERENCES ${qualified(fk.parent, dialect)} (${fk.refCols.map((c) => q(c.name)).join(", ")})${fkActions(fk)}`;
+}
+
+export const uniqueLine = (u: PhysUnique, dialect: SqlDialect) =>
+  `CONSTRAINT ${quoteIdent(u.name, dialect)} UNIQUE (${u.columns.map((c) => quoteIdent(c, dialect)).join(", ")})`;
+export const checkLine = (ck: PhysCheck, dialect: SqlDialect) => `CONSTRAINT ${quoteIdent(ck.name, dialect)} CHECK (${ck.expression})`;
+
+/** `CREATE [UNIQUE] INDEX …;` */
+export function createIndexSql(t: PhysTable, x: PhysIndex, dialect: SqlDialect): string {
+  const q = DIALECTS[dialect].ident;
+  const prefix = (c: { length?: number }) =>
+    dialect === "mysql" && c.length && Number.isInteger(c.length) && c.length > 0 ? `(${c.length})` : "";
+  return `CREATE ${x.unique ? "UNIQUE " : ""}INDEX ${q(x.name)} ON ${t.qname} (${x.columns.map((c) => `${q(c.name)}${prefix(c)}${c.desc ? " DESC" : ""}`).join(", ")});`;
+}
+
+/**
+ * CREATE TABLE (and, for PostgreSQL, its COMMENT ON statements). MySQL FK constraints are written inside the
+ * table when `fks` is given; PostgreSQL adds them afterwards with ALTER TABLE.
+ */
+export function createTableSql(t: PhysTable, dialect: SqlDialect, fks: ForeignKey[] = []): string {
+  const d = DIALECTS[dialect];
+  const q = d.ident;
+  const e = t.entity;
+  const lines = e.columns.map((c) => `  ${columnDef(c, dialect)}`);
+  const pks = e.columns.filter((c) => c.isPK);
+  if (pks.length > 0) lines.push(`  PRIMARY KEY (${pks.map((c) => q(c.name)).join(", ")})`);
+  for (const u of t.uniques) lines.push(`  ${uniqueLine(u, dialect)}`);
+  for (const ck of t.checks) lines.push(`  ${checkLine(ck, dialect)}`);
+  if (dialect === "mysql") {
+    for (const fk of fks) lines.push(`  CONSTRAINT ${q(fk.name)} ${fkClause(fk, dialect)}`);
+    const opts = ["ENGINE=InnoDB", "DEFAULT CHARSET=utf8mb4"];
+    const comment = tableComment(e);
+    if (comment) opts.push(`COMMENT=${d.str(comment)}`);
+    return `CREATE TABLE ${t.qname} (\n${lines.join(",\n")}\n) ${opts.join(" ")};`;
+  }
+  const comments: string[] = [];
+  const tc = tableComment(e);
+  if (tc) comments.push(`COMMENT ON TABLE ${t.qname} IS ${d.str(tc)};`);
+  for (const c of e.columns)
+    if (c.logicalName?.trim()) comments.push(`COMMENT ON COLUMN ${t.qname}.${q(c.name)} IS ${d.str(c.logicalName.trim())};`);
+  return [`CREATE TABLE ${t.qname} (\n${lines.join(",\n")}\n);`, ...comments].join("\n");
+}
+
+/** `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY …;` */
+export const addFkSql = (fk: ForeignKey, dialect: SqlDialect) =>
+  `ALTER TABLE ${qualified(fk.table, dialect)} ADD CONSTRAINT ${quoteIdent(fk.name, dialect)} ${fkClause(fk, dialect)};`;
+
+export const dialectTarget = (dialect: SqlDialect) => (dialect === "mysql" ? "-- Target: MySQL 8.x" : "-- Target: PostgreSQL 13+");
 
 /**
  * DDL for all entities.
@@ -254,88 +416,19 @@ export function buildSql(
   relationships: Relationship[] = [],
   notes: string[] = [],
 ): string {
-  const d = DIALECTS[dialect];
-  const byId = new Map(entities.map((e) => [e.id, e]));
-  const ordered = orderByDependency(entities);
-  const alloc = nameAllocator();
-  // names the user typed are kept as they are; generated ones avoid them
-  for (const e of entities)
-    for (const x of [...(e.uniques ?? []), ...(e.checks ?? []), ...(e.indexes ?? [])]) if (x.name?.trim()) alloc(x.name.trim());
-  const fks = foreignKeys(ordered, byId, relationships, alloc);
-  const q = d.ident;
-  /** schema-qualified table name */
-  const tn = (e: Entity) => (e.schema?.trim() ? `${q(e.schema.trim())}.${q(e.name)}` : q(e.name));
-  const colName = (e: Entity, id: string) => e.columns.find((c) => c.id === id)?.name;
-  const named = (given: string | undefined, base: string) => (given?.trim() ? given.trim() : alloc(base));
-  const actions = (fk: ForeignKey) =>
-    `${fk.onDelete && fk.onDelete !== "NO ACTION" ? ` ON DELETE ${fk.onDelete}` : ""}${fk.onUpdate && fk.onUpdate !== "NO ACTION" ? ` ON UPDATE ${fk.onUpdate}` : ""}`;
-  const fkClause = (fk: ForeignKey) =>
-    `FOREIGN KEY (${fk.cols.map((c) => q(c.name)).join(", ")}) REFERENCES ${tn(fk.parent)} (${fk.refCols.map((c) => q(c.name)).join(", ")})${actions(fk)}`;
-
-  const columnDef = (c: Column) => {
-    const parts = [q(c.name), d.type(c)];
-    const ai = d.autoIncrement(c);
-    if (ai && dialect === "postgresql") parts.push(ai);
-    parts.push(c.isNN || c.isPK ? "NOT NULL" : "NULL");
-    const def = defaultClause(c, dialect);
-    if (def) parts.push(def);
-    if (ai && dialect === "mysql") parts.push(ai);
-    if (c.isUnique && !c.isPK) parts.push("UNIQUE");
-    if (dialect === "mysql" && c.logicalName?.trim()) parts.push(`COMMENT ${d.str(c.logicalName.trim())}`);
-    return parts.join(" ");
-  };
-
-  const indexes: string[] = [];
-  const tables = ordered.map((e) => {
-    const lines = e.columns.map((c) => `  ${columnDef(c)}`);
-    const pks = e.columns.filter((c) => c.isPK);
-    if (pks.length > 0) lines.push(`  PRIMARY KEY (${pks.map((c) => q(c.name)).join(", ")})`);
-    for (const u of e.uniques ?? []) {
-      const cols = u.columnIds.map((id) => colName(e, id)).filter((x): x is string => !!x);
-      if (cols.length === 0) continue;
-      lines.push(`  CONSTRAINT ${q(named(u.name, `uq_${e.name}_${cols.join("_")}`))} UNIQUE (${cols.map(q).join(", ")})`);
-    }
-    (e.checks ?? []).forEach((ck, i) => {
-      const expr = ck.expression.trim();
-      if (expr) lines.push(`  CONSTRAINT ${q(named(ck.name, `ck_${e.name}_${i + 1}`))} CHECK (${expr})`);
-    });
-    for (const x of e.indexes ?? []) {
-      const cols = x.columns
-        .map((ic) => ({ name: colName(e, ic.columnId), desc: !!ic.desc, length: ic.length }))
-        .filter((c): c is { name: string; desc: boolean; length: number | undefined } => !!c.name);
-      const prefix = (c: { length?: number }) =>
-        dialect === "mysql" && c.length && Number.isInteger(c.length) && c.length > 0 ? `(${c.length})` : "";
-      if (cols.length === 0) continue;
-      const name = named(x.name, `${x.unique ? "ux" : "ix"}_${e.name}_${cols.map((c) => c.name).join("_")}`);
-      indexes.push(
-        `CREATE ${x.unique ? "UNIQUE " : ""}INDEX ${q(name)} ON ${tn(e)} (${cols.map((c) => `${q(c.name)}${prefix(c)}${c.desc ? " DESC" : ""}`).join(", ")});`,
-      );
-    }
-    if (dialect === "mysql") {
-      for (const fk of fks.filter((f) => f.table === e)) lines.push(`  CONSTRAINT ${q(fk.name)} ${fkClause(fk)}`);
-      const opts = ["ENGINE=InnoDB", "DEFAULT CHARSET=utf8mb4"];
-      const comment = tableComment(e);
-      if (comment) opts.push(`COMMENT=${d.str(comment)}`);
-      return `CREATE TABLE ${tn(e)} (\n${lines.join(",\n")}\n) ${opts.join(" ")};`;
-    }
-    const comments: string[] = [];
-    const tc = tableComment(e);
-    if (tc) comments.push(`COMMENT ON TABLE ${tn(e)} IS ${d.str(tc)};`);
-    for (const c of e.columns)
-      if (c.logicalName?.trim()) comments.push(`COMMENT ON COLUMN ${tn(e)}.${q(c.name)} IS ${d.str(c.logicalName.trim())};`);
-    return [`CREATE TABLE ${tn(e)} (\n${lines.join(",\n")}\n);`, ...comments].join("\n");
-  });
-
-  const schemas = [...new Set(entities.map((e) => e.schema?.trim()).filter((s): s is string => !!s))];
+  const m = physicalModel(entities, dialect, relationships);
+  const q = DIALECTS[dialect].ident;
+  const tables = m.tables.map((t) => createTableSql(t, dialect, dialect === "mysql" ? m.fks.filter((f) => f.table === t.entity) : []));
+  const indexes = m.tables.flatMap((t) => t.indexes.map((x) => createIndexSql(t, x, dialect)));
   const noteLines = notes.map((n) => `-- NOTE: ${n.replace(/\n/g, " ")}`);
-  const head = [header, dialect === "mysql" ? "-- Target: MySQL 8.x" : "-- Target: PostgreSQL 13+", ...noteLines, ""];
+  const head = [header, dialectTarget(dialect), ...noteLines, ""];
   const extra = (list: string[]) => (list.length ? ["", ...list] : []);
 
   if (dialect === "mysql")
     return [
       ...head,
-      ...schemas.map((s) => `CREATE DATABASE IF NOT EXISTS ${q(s)} DEFAULT CHARACTER SET utf8mb4;`),
-      ...(schemas.length ? [""] : []),
+      ...m.schemas.map((s) => `CREATE DATABASE IF NOT EXISTS ${q(s)} DEFAULT CHARACTER SET utf8mb4;`),
+      ...(m.schemas.length ? [""] : []),
       "SET FOREIGN_KEY_CHECKS = 0;",
       "",
       tables.join("\n\n"),
@@ -346,16 +439,15 @@ export function buildSql(
     ].join("\n");
 
   // PostgreSQL: create every table first, then add foreign keys, so circular references also work.
-  const alters = fks.map((fk) => `ALTER TABLE ${tn(fk.table)} ADD CONSTRAINT ${q(fk.name)} ${fkClause(fk)};`);
   return [
     ...head,
     "BEGIN;",
     "",
-    ...schemas.map((s) => `CREATE SCHEMA IF NOT EXISTS ${q(s)};`),
-    ...(schemas.length ? [""] : []),
+    ...m.schemas.map((s) => `CREATE SCHEMA IF NOT EXISTS ${q(s)};`),
+    ...(m.schemas.length ? [""] : []),
     tables.join("\n\n"),
     ...extra(indexes),
-    ...extra(alters),
+    ...extra(m.fks.map((fk) => addFkSql(fk, dialect))),
     "",
     "COMMIT;",
     "",

@@ -29,6 +29,7 @@ import { useWorkbenchStore } from "./workbench";
 import { AuthModal } from "./AuthModal";
 import { McpModal } from "./McpModal";
 import { ShareModal } from "./ShareModal";
+import { SchemaToolsModal } from "./SchemaTools";
 import { DialogHost } from "./DialogHost";
 import {
   confirmDeleteEntity,
@@ -217,6 +218,7 @@ export function App() {
       {authOpen && <AuthModal />}
       {mcpOpen && <McpModal />}
       {shareOpen && <ShareModal />}
+      <SchemaToolsModal />
       {sharedError && (
         <div
           data-testid="shared-error"

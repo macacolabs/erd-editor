@@ -112,6 +112,8 @@ export const api = {
   deleteDiagram: (id: number) => request<Ok>(`/api/diagrams/${id}`, json("DELETE")),
   listVersions: (id: number) => request<DiagramVersion[]>(`/api/diagrams/${id}/versions`),
   createVersion: (id: number, label?: string) => request<DiagramVersion>(`/api/diagrams/${id}/versions`, json("POST", { label })),
+  getVersion: (id: number, versionId: number) =>
+    request<DiagramVersion & { data: DiagramFile }>(`/api/diagrams/${id}/versions/${versionId}`),
   restoreVersion: (id: number, versionId: number) =>
     request<{ version: number }>(`/api/diagrams/${id}/versions/${versionId}/restore`, json("POST")),
   listTrash: () => request<TrashedDiagram[]>("/api/trash"),

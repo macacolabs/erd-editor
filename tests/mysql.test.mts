@@ -17,16 +17,30 @@ const D = await import(`${root}/src/components/erd/doc.ts`);
 const { applyOp } = await import(`${root}/src/components/erd/ops.ts`);
 const { buildSql } = await import(`${root}/src/components/erd/sql.ts`);
 const P = await import(`${root}/src/components/erd/subtype-physical.ts`);
+const { importDdl } = await import(`${root}/src/components/erd/ddl-import.ts`);
+const { diffSchemas, matchByName } = await import(`${root}/src/components/erd/schema-diff.ts`);
 
 /** Run SQL in a fresh database; returns stdout (tab separated, no headers). Throws with MySQL's error text. */
 let n = 0;
 function mysql(sql: string): string {
   const db = `erd_t${++n}`;
   const script = `DROP DATABASE IF EXISTS ${db}; CREATE DATABASE ${db} CHARACTER SET utf8mb4; USE ${db};\n${sql}\nDROP DATABASE ${db};`;
-  const r = spawnSync("docker", ["exec", "-i", container!, "mysql", "-uroot", `-p${password}`, "-N", "-B"], { input: script, encoding: "utf8" });
+  const r = spawnSync("docker", ["exec", "-i", container!, "mysql", "--default-character-set=utf8mb4", "-uroot", `-p${password}`, "-N", "-B"], { input: script, encoding: "utf8" });
   const err = (r.stderr ?? "").split("\n").filter((l) => l && !l.includes("Using a password")).join("\n");
   if (r.status !== 0) throw new Error(err || `mysql exited ${r.status}`);
   return r.stdout.trim();
+}
+/** run a script as is (no scratch database) */
+function mysqlRaw(sql: string): string {
+  const r = spawnSync("docker", ["exec", "-i", container!, "mysql", "--default-character-set=utf8mb4", "-uroot", `-p${password}`, "-N", "-B"], { input: sql, encoding: "utf8" });
+  const err = (r.stderr ?? "").split("\n").filter((l) => l && !l.includes("Using a password")).join("\n");
+  if (r.status !== 0) throw new Error(err || `mysql exited ${r.status}`);
+  return r.stdout.trim();
+}
+function mysqldump(db: string): string {
+  const r = spawnSync("docker", ["exec", container!, "mysqldump", "--default-character-set=utf8mb4", "-uroot", `-p${password}`, "--no-data", "--skip-comments", db], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(r.stderr);
+  return r.stdout;
 }
 const ddl = (entities: any[], rels: any[] = []) => buildSql(entities, "mysql", "-- test", rels);
 
@@ -151,6 +165,65 @@ ${ddl(t.entities, t.relationships)}
 SELECT sub_part FROM information_schema.statistics WHERE table_schema = 'erd_sales' AND index_name LIKE 'ix%';
 ${reset}`);
   assert.equal(out, "12");
+}
+
+// ---- mysqldump of an exported model reads back with no differences ----
+for (const [i, f] of samples.entries()) {
+  const d = D.deserialize(f);
+  const tables = P.hasSubtypes(d.entities) ? P.toPhysical(d.entities, d.relationships, "rollup") : d.entities;
+  const model = { entities: tables, relationships: d.relationships };
+  mysqlRaw(`DROP DATABASE IF EXISTS erd_dump; CREATE DATABASE erd_dump CHARACTER SET utf8mb4; USE erd_dump;
+${ddl(tables, d.relationships)}`);
+  const r = importDdl(mysqldump("erd_dump"), "db");
+  mysqlRaw("DROP DATABASE erd_dump;");
+  assert.equal(r.dialect, "mysql");
+  assert.deepEqual(r.warnings, [], `sample ${i}: dump read without warnings`);
+  const fromDb = matchByName({ entities: r.file.entities.map((e: any) => e.entity), relationships: r.file.relationships }, model);
+  assert.deepEqual(diffSchemas(fromDb, model, "mysql").changes, [], `sample ${i}: database = diagram`);
+}
+
+// ---- ALTER script on a database with rows ----
+{
+  const k = (id: string, name: string, type: string, o: any = {}) => ({ id, name, logicalName: o.ln ?? "", type, size: o.size ?? "", isPK: !!o.pk, isFK: !!o.fk, isNN: !!o.pk || !!o.nn, isUnique: !!o.uq, ...(o.def !== undefined ? { defaultValue: o.def } : {}), ...(o.ai ? { autoIncrement: true } : {}), ...(o.ref ?? {}) });
+  const before = {
+    entities: [
+      { id: "u", name: "users", logicalName: "", description: "", color: "", columns: [k("u1", "id", "INT", { pk: true, ai: true }), k("u2", "email", "VARCHAR", { size: "100", nn: true }), k("u3", "nick", "VARCHAR", { size: "50" }), k("u4", "legacy", "TEXT")] },
+      { id: "o", name: "orders", logicalName: "", description: "", color: "", columns: [k("o1", "id", "BIGINT", { pk: true }), k("o2", "user_id", "INT", { fk: true, nn: true, ref: { refEntityId: "u", refColumnId: "u1", fkRelationshipId: "r1" } }), k("o3", "code", "VARCHAR", { size: "40" })] },
+    ],
+    relationships: [{ id: "r1", sourceId: "u", targetId: "o", type: "ONE_TO_MANY_NON_IDENTIFYING" }],
+  };
+  const after: any = structuredClone(before);
+  const [u, o] = after.entities;
+  u.name = "members";
+  u.columns[1].name = "mail";
+  u.columns[1].size = "200";
+  u.columns[2].isNN = true;
+  u.columns[2].defaultValue = "x";
+  u.columns.splice(3, 1);
+  u.columns.push(k("u5", "grade", "VARCHAR", { size: "5", nn: true, def: "A", ln: "등급" }));
+  u.indexes = [{ id: "i", columns: [{ columnId: "u3" }] }];
+  u.checks = [{ id: "c", expression: "char_length(nick) > 0" }];
+  o.columns[2].isUnique = true;
+  after.relationships[0].onDelete = "CASCADE";
+  const alter = diffSchemas(before, after, "mysql").sql;
+  const out = mysql(`${ddl(before.entities, before.relationships)}
+INSERT INTO users (email, nick, legacy) VALUES ('a@x', 'abc', 'l');
+INSERT INTO orders VALUES (1, 1, 'c1');
+${alter}
+SELECT GROUP_CONCAT(column_name ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'members';
+SELECT CONCAT(mail, '/', nick, '/', grade) FROM members;
+SELECT delete_rule FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE();`);
+  assert.deepEqual(out.split("\n"), ["id,mail,nick,grade", "a@x/abc/A", "CASCADE"]);
+  // the database after the script reads back equal to the new model
+  mysqlRaw(`DROP DATABASE IF EXISTS erd_dump; CREATE DATABASE erd_dump; USE erd_dump;
+${ddl(before.entities, before.relationships)}
+${alter}`);
+  const r = importDdl(mysqldump("erd_dump"), "db");
+  mysqlRaw("DROP DATABASE erd_dump;");
+  const fromDb = matchByName({ entities: r.file.entities.map((e: any) => e.entity), relationships: r.file.relationships }, after);
+  const left = diffSchemas(fromDb, after, "mysql").changes;
+  // MySQL keeps the index it made for the old FK; everything else matches
+  assert.deepEqual(left.map((c: any) => c.kind), [], JSON.stringify(left));
 }
 
 console.log("mysql execution tests: all passed");
