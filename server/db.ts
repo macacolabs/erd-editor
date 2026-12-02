@@ -183,6 +183,14 @@ ALTER TABLE diagrams ALTER COLUMN owner_id DROP NOT NULL;
 ALTER TABLE diagrams DROP CONSTRAINT diagrams_owner_id_fkey;
 ALTER TABLE diagrams ADD CONSTRAINT diagrams_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL`,
   },
+  {
+    id: 6,
+    name: "share link creator",
+    // links a member created are revoked when they leave the workspace
+    sql: `
+ALTER TABLE diagram_shares ADD COLUMN IF NOT EXISTS created_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+UPDATE diagram_shares s SET created_by = d.owner_id FROM diagrams d WHERE d.id = s.diagram_id AND s.created_by IS NULL`,
+  },
 ];
 
 async function migrate(db: Db, upTo = Infinity) {

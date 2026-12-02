@@ -202,6 +202,36 @@ for (let i = 0; i < 100 && !sBob.isClosed(); i++) await sleep(10);
 assert.ok(sBob.isClosed(), "bob's editor closes when the diagram leaves the team");
 assert.equal((await call(bob, "GET", `/api/diagrams/${bobOwn.id}`)).status, 404);
 
+// ---- share links when a member leaves ----
+const bobLink = (await call(bob, "POST", `/api/diagrams/${td.id}/shares`, { role: "editor" })).body;
+const aliceLink = (await call(alice, "POST", `/api/diagrams/${td.id}/shares`, { role: "editor" })).body;
+const viewLink = (await call(alice, "POST", `/api/diagrams/${td.id}/shares`, { role: "viewer" })).body;
+assert.equal(bobLink.created_by_name, "bob1");
+const shares = (await call(alice, "GET", `/api/diagrams/${td.id}/shares`)).body;
+assert.equal(shares.find((s: { id: number }) => s.id === bobLink.id).created_by_name, "bob1");
+assert.equal(shares.find((s: { id: number }) => s.id === aliceLink.id).created_by_name, "alice1");
+const sBob2 = await join(bob, td.id);
+assert.equal(sBob2.init?.you.role, "owner");
+assert.equal((await call(alice, "DELETE", `/api/workspaces/${team.id}/members/${bobId}`)).status, 200);
+for (let i = 0; i < 100 && !sBob2.isClosed(); i++) await sleep(10);
+assert.ok(sBob2.isClosed(), "removed member's editor closes within a second, not at the 30 s check");
+assert.equal((await call(bob, "GET", `/api/shared/${bobLink.token}`)).status, 403, "links he created are revoked");
+assert.equal((await call(bob, "GET", `/api/shared/${aliceLink.token}`)).body.role, "editor", "others' links stay");
+const sBob3 = await join(bob, td.id, `?share=${bobLink.token}`);
+assert.ok(sBob3.frames.some((f) => f.type === "error"), "cannot rejoin with his revoked link");
+// with "revoke editor links" ticked: every editor link of the team goes, viewer links stay
+await call(alice, "POST", `/api/workspaces/${team.id}/members`, { username: "bob1" });
+const sBob4 = await join(bob, td.id, `?share=${aliceLink.token}`);
+assert.ok(sBob4.init, "joined through alice's editor link");
+assert.equal((await call(alice, "DELETE", `/api/workspaces/${team.id}/members/${bobId}?revokeEditorLinks=1`)).status, 200);
+for (let i = 0; i < 100 && !sBob4.isClosed(); i++) await sleep(10);
+assert.ok(sBob4.isClosed(), "connection through a revoked editor link closes");
+assert.equal((await call(bob, "GET", `/api/shared/${aliceLink.token}`)).status, 403);
+assert.equal((await call(bob, "GET", `/api/shared/${viewLink.token}`)).body.role, "viewer");
+// moving a diagram keeps its links
+await call(alice, "POST", `/api/diagrams/${td.id}/move`, { workspaceId: alicePersonal });
+assert.equal((await call(carol, "GET", `/api/shared/${viewLink.token}`)).status, 200);
+
 // ---- end ----
 await collab.shutdown();
 server.close();

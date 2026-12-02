@@ -311,7 +311,10 @@ const routes: [string, RegExp, Handler][] = [
     async (c) => {
       const { id } = await diagramIn(c, c.params[0]);
       return c.db.query(
-        `SELECT ${SHARE_COLS} FROM diagram_shares WHERE diagram_id = $1 AND ${SHARE_ACTIVE} ORDER BY created_at DESC`,
+        `SELECT s.id, s.token, s.label, s.role, s.created_at, s.last_used_at, s.expires_at, u.username AS created_by_name
+         FROM diagram_shares s LEFT JOIN users u ON u.id = s.created_by
+         WHERE s.diagram_id = $1 AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > now())
+         ORDER BY s.created_at DESC`,
         [id],
       );
     },
@@ -320,19 +323,19 @@ const routes: [string, RegExp, Handler][] = [
     "POST",
     /^\/api\/diagrams\/([^/]+)\/shares$/,
     async (c) => {
-      const { id } = await diagramIn(c, c.params[0]);
+      const { id, user } = await diagramIn(c, c.params[0]);
       const b = await c.body();
       if (b.role !== "viewer" && b.role !== "editor") throw new HttpError(400, "invalid_input");
       // optional lifetime in days (1..365); none = until revoked
       const days = b.expiresInDays === undefined || b.expiresInDays === null ? null : Number(b.expiresInDays);
       if (days !== null && (!Number.isInteger(days) || days < 1 || days > 365)) throw new HttpError(400, "invalid_input");
       const [row] = await c.db.query(
-        `INSERT INTO diagram_shares (diagram_id, token, role, label, expires_at)
-         VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() + make_interval(days => $5::int) END)
+        `INSERT INTO diagram_shares (diagram_id, token, role, label, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() + make_interval(days => $5::int) END, $6)
          RETURNING ${SHARE_COLS}`,
-        [id, randomToken(18), b.role, optLabel(b.label), days],
+        [id, randomToken(18), b.role, optLabel(b.label), days, user.id],
       );
-      return row;
+      return { ...row, created_by_name: user.username };
     },
   ],
   [
@@ -656,11 +659,25 @@ function workspaceRoutes(): [string, RegExp, Handler][] {
         const w = await requireTeam(c, c.params[0]);
         // anyone may leave; removing someone else takes an admin
         if (target !== w.user.id && w.role !== "admin") throw new HttpError(403, "forbidden");
-        await c.db.transaction(async (q) => {
+        // an admin may also revoke every editor link of the team (links someone else made can be copied)
+        const allEditorLinks = w.role === "admin" && queryParam(c, "revokeEditorLinks") === "1";
+        const revoked = await c.db.transaction(async (q) => {
           await guardLastAdmin(q, w.id, target);
           const rows = await q(`DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 RETURNING user_id`, [w.id, target]);
           if (!rows.length) throw new HttpError(404, "not_found");
+          // links the member created would let them back in
+          return q<{ id: number; diagram_id: number }>(
+            `UPDATE diagram_shares s SET revoked_at = now() FROM diagrams d
+             WHERE d.id = s.diagram_id AND d.workspace_id = $1 AND s.revoked_at IS NULL
+               AND (s.created_by = $2 OR ($3::boolean AND s.role = 'editor'))
+             RETURNING s.id, s.diagram_id`,
+            [w.id, target, allEditorLinks],
+          );
         });
+        if (revoked.length) {
+          const ids = new Set(revoked.map((r) => r.id));
+          c.collab.dropClients((x) => x.shareId !== null && ids.has(x.shareId), "share link revoked");
+        }
         // open editors of the removed member lose access now, not at the next periodic check
         await c.collab.revalidate();
         return { ok: true };
