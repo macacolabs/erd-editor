@@ -14,7 +14,7 @@ import {
   verifyPassword,
   type User,
 } from "./auth.ts";
-import { activeShare, createPersonalWorkspace, personalWorkspaceId, type WsRole } from "./access.ts";
+import { activeShare, createPersonalWorkspace, diagramAccess, personalWorkspaceId, workspaceRole, type WsRole } from "./access.ts";
 import { VersionConflict, type Collab } from "./collab.ts";
 import { createHistory, type History } from "./history.ts";
 import { clientIp, createLimiter } from "./rate-limit.ts";
@@ -92,17 +92,27 @@ const intParam = (v: string) => {
   return n;
 };
 
-/** A diagram of the signed-in user; trashed ones only with `trashed`. */
-async function ownDiagram(c: Ctx, idParam: string, trashed = false) {
+/**
+ * A diagram in a workspace the signed-in user belongs to (404 otherwise, so its existence stays hidden);
+ * trashed ones only with `trashed`; `need: "admin"` also requires the workspace admin role (403).
+ */
+async function diagramIn(c: Ctx, idParam: string, o: { trashed?: boolean; need?: WsRole } = {}) {
   const user = await c.user();
   const id = intParam(idParam);
-  const rows = await c.db.query<{ id: number }>(
-    `SELECT id FROM diagrams WHERE id = $1 AND owner_id = $2 AND deleted_at IS ${trashed ? "NOT NULL" : "NULL"}`,
-    [id, user.id],
-  );
-  if (!rows[0]) throw new HttpError(404, "not_found");
-  return { user, id };
+  const access = await diagramAccess(c.db, user.id, id, { trashed: o.trashed });
+  if (!access) throw new HttpError(404, "not_found");
+  if (o.need === "admin" && access.role !== "admin") throw new HttpError(403, "forbidden");
+  return { user, id, workspaceId: access.workspaceId, role: access.role };
 }
+
+/** `?workspace=<id>` (must be a member, 404 otherwise) or the user's personal workspace. */
+async function workspaceParam(c: Ctx, userId: number, raw: unknown): Promise<number> {
+  if (raw === undefined || raw === null || raw === "") return personalWorkspaceId(c.db.query, userId);
+  const id = intParam(String(raw));
+  if (!(await workspaceRole(c.db, userId, id))) throw new HttpError(404, "not_found");
+  return id;
+}
+const queryParam = (c: Ctx, name: string) => new URL(c.req.url ?? "/", "http://x").searchParams.get(name) ?? undefined;
 
 const VERSION_COLS = `v.id, v.version, v.reason, v.label, v.created_at, u.username,
   COALESCE(jsonb_array_length(v.data->'entities'), 0) AS entity_count`;
@@ -113,7 +123,10 @@ async function login(c: Ctx, user: User) {
   return { id: user.id, username: user.username };
 }
 
-const DIAGRAM_META = `id, name, created_at, updated_at`;
+const DIAGRAM_META = `id, name, created_at, updated_at, workspace_id`;
+/** list rows: meta plus who created the diagram */
+const DIAGRAM_LIST = `SELECT d.id, d.name, d.created_at, d.updated_at, d.workspace_id, u.username AS owner_name
+  FROM diagrams d LEFT JOIN users u ON u.id = d.owner_id`;
 const SHARE_COLS = `id, token, label, role, created_at, last_used_at, expires_at`;
 const SHARE_ACTIVE = `revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`;
 
@@ -193,7 +206,24 @@ const routes: [string, RegExp, Handler][] = [
     /^\/api\/diagrams$/,
     async (c) => {
       const user = await c.user();
-      return c.db.query(`SELECT ${DIAGRAM_META} FROM diagrams WHERE owner_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC`, [user.id]);
+      const workspaceId = await workspaceParam(c, user.id, queryParam(c, "workspace"));
+      return c.db.query(`${DIAGRAM_LIST} WHERE d.workspace_id = $1 AND d.deleted_at IS NULL ORDER BY d.updated_at DESC`, [workspaceId]);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/diagrams\/([^/]+)\/move$/,
+    async (c) => {
+      const { id, user, workspaceId: from, role } = await diagramIn(c, c.params[0]);
+      const to = await workspaceParam(c, user.id, (await c.body()).workspaceId ?? "");
+      if (to === from) return { ok: true };
+      // taking a diagram out of a team cuts the other members off: team admins only
+      const [src] = await c.db.query<{ kind: string }>(`SELECT kind FROM workspaces WHERE id = $1`, [from]);
+      if (src.kind === "team" && role !== "admin") throw new HttpError(403, "forbidden");
+      const [row] = await c.db.query(`UPDATE diagrams SET workspace_id = $2 WHERE id = $1 RETURNING ${DIAGRAM_META}`, [id, to]);
+      // members of the old workspace who have it open lose access now
+      await c.collab.revalidate();
+      return row;
     },
   ],
   [
@@ -206,7 +236,7 @@ const routes: [string, RegExp, Handler][] = [
       if (!name) throw new HttpError(400, "invalid_input");
       const checked = checkDiagramFile(b.data);
       if (!checked.ok) throw new HttpError(400, checked.code === "unsupported_version" ? "unsupported_version" : "invalid_document", checked.detail);
-      const workspaceId = await personalWorkspaceId(c.db.query, user.id);
+      const workspaceId = await workspaceParam(c, user.id, b.workspaceId);
       const [row] = await c.db.query(
         `INSERT INTO diagrams (owner_id, workspace_id, name, data) VALUES ($1, $2, $3, $4) RETURNING ${DIAGRAM_META}`,
         [user.id, workspaceId, name, JSON.stringify(checked.file)],
@@ -218,7 +248,7 @@ const routes: [string, RegExp, Handler][] = [
     "GET",
     /^\/api\/diagrams\/([^/]+)$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0]);
+      const { id } = await diagramIn(c, c.params[0]);
       const [row] = await c.db.query<Record<string, unknown>>(`SELECT ${DIAGRAM_META} FROM diagrams WHERE id = $1`, [id]);
       const live = await c.collab.current(id);
       return { ...row, data: live ? toFile(live.doc) : null, version: live?.version ?? 0 };
@@ -228,7 +258,7 @@ const routes: [string, RegExp, Handler][] = [
     "PUT",
     /^\/api\/diagrams\/([^/]+)$/,
     async (c) => {
-      const { id, user } = await ownDiagram(c, c.params[0]);
+      const { id, user } = await diagramIn(c, c.params[0]);
       const b = await c.body();
       const checked = checkDiagramFile(b.data);
       if (!checked.ok) throw new HttpError(400, checked.code === "unsupported_version" ? "unsupported_version" : "invalid_document", checked.detail);
@@ -254,7 +284,7 @@ const routes: [string, RegExp, Handler][] = [
     "PATCH",
     /^\/api\/diagrams\/([^/]+)$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0]);
+      const { id } = await diagramIn(c, c.params[0]);
       const name = str((await c.body()).name);
       if (!name) throw new HttpError(400, "invalid_input");
       const [row] = await c.db.query(
@@ -269,7 +299,7 @@ const routes: [string, RegExp, Handler][] = [
     /^\/api\/diagrams\/([^/]+)$/,
     async (c) => {
       // to the trash: restorable until the retention period ends
-      const { id } = await ownDiagram(c, c.params[0]);
+      const { id } = await diagramIn(c, c.params[0]);
       await c.db.query(`UPDATE diagrams SET deleted_at = now() WHERE id = $1`, [id]);
       c.collab.closeRoom(id);
       return { ok: true };
@@ -279,7 +309,7 @@ const routes: [string, RegExp, Handler][] = [
     "GET",
     /^\/api\/diagrams\/([^/]+)\/shares$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0]);
+      const { id } = await diagramIn(c, c.params[0]);
       return c.db.query(
         `SELECT ${SHARE_COLS} FROM diagram_shares WHERE diagram_id = $1 AND ${SHARE_ACTIVE} ORDER BY created_at DESC`,
         [id],
@@ -290,7 +320,7 @@ const routes: [string, RegExp, Handler][] = [
     "POST",
     /^\/api\/diagrams\/([^/]+)\/shares$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0]);
+      const { id } = await diagramIn(c, c.params[0]);
       const b = await c.body();
       if (b.role !== "viewer" && b.role !== "editor") throw new HttpError(400, "invalid_input");
       // optional lifetime in days (1..365); none = until revoked
@@ -309,7 +339,7 @@ const routes: [string, RegExp, Handler][] = [
     "DELETE",
     /^\/api\/diagrams\/([^/]+)\/shares\/([^/]+)$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0]);
+      const { id } = await diagramIn(c, c.params[0]);
       const rows = await c.db.query(
         `UPDATE diagram_shares SET revoked_at = now() WHERE id = $1 AND diagram_id = $2 AND revoked_at IS NULL RETURNING id`,
         [intParam(c.params[1]), id],
@@ -329,12 +359,14 @@ const routes: [string, RegExp, Handler][] = [
       const share = await activeShare(c.db, decodeURIComponent(c.params[0]));
       if (!share) throw new HttpError(403, "invalid_or_revoked_share");
       await c.db.query(`UPDATE diagram_shares SET last_used_at = now() WHERE id = $1`, [share.id]);
-      const [d] = await c.db.query<{ id: number; name: string; data: unknown; owner_id: number }>(
-        `SELECT id, name, data, owner_id FROM diagrams WHERE id = $1 AND deleted_at IS NULL`,
+      const [d] = await c.db.query<{ id: number; name: string; data: unknown }>(
+        `SELECT id, name, data FROM diagrams WHERE id = $1 AND deleted_at IS NULL`,
         [share.diagram_id],
       );
       if (!d) throw new HttpError(403, "invalid_or_revoked_share");
-      return { id: d.id, name: d.name, role: d.owner_id === user.id ? "owner" : share.role, data: d.data };
+      // members of the diagram's workspace keep their full rights when they open a link
+      const member = await diagramAccess(c.db, user.id, d.id);
+      return { id: d.id, name: d.name, role: member ? "owner" : share.role, data: d.data };
     },
   ],
   // ---- version history ----
@@ -342,7 +374,7 @@ const routes: [string, RegExp, Handler][] = [
     "GET",
     /^\/api\/diagrams\/([^/]+)\/versions$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0]);
+      const { id } = await diagramIn(c, c.params[0]);
       return c.db.query(
         `SELECT ${VERSION_COLS} FROM diagram_versions v LEFT JOIN users u ON u.id = v.user_id
          WHERE v.diagram_id = $1 ORDER BY v.created_at DESC, v.id DESC`,
@@ -354,7 +386,7 @@ const routes: [string, RegExp, Handler][] = [
     "POST",
     /^\/api\/diagrams\/([^/]+)\/versions$/,
     async (c) => {
-      const { id, user } = await ownDiagram(c, c.params[0]);
+      const { id, user } = await diagramIn(c, c.params[0]);
       const label = optLabel((await c.body()).label);
       const cur = await c.collab.current(id);
       if (!cur) throw new HttpError(404, "not_found");
@@ -367,7 +399,7 @@ const routes: [string, RegExp, Handler][] = [
     "GET",
     /^\/api\/diagrams\/([^/]+)\/versions\/([^/]+)$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0]);
+      const { id } = await diagramIn(c, c.params[0]);
       const [row] = await c.db.query(
         `SELECT ${VERSION_COLS}, v.data FROM diagram_versions v LEFT JOIN users u ON u.id = v.user_id WHERE v.id = $1 AND v.diagram_id = $2`,
         [intParam(c.params[1]), id],
@@ -380,7 +412,7 @@ const routes: [string, RegExp, Handler][] = [
     "POST",
     /^\/api\/diagrams\/([^/]+)\/versions\/([^/]+)\/restore$/,
     async (c) => {
-      const { id, user } = await ownDiagram(c, c.params[0]);
+      const { id, user } = await diagramIn(c, c.params[0]);
       const [v] = await c.db.query<{ data: unknown; version: string }>(
         `SELECT data, version FROM diagram_versions WHERE id = $1 AND diagram_id = $2`,
         [intParam(c.params[1]), id],
@@ -402,10 +434,11 @@ const routes: [string, RegExp, Handler][] = [
     /^\/api\/trash$/,
     async (c) => {
       const user = await c.user();
+      const workspaceId = await workspaceParam(c, user.id, queryParam(c, "workspace"));
       return c.db.query(
         `SELECT ${DIAGRAM_META}, deleted_at, deleted_at + make_interval(days => $2) AS purge_at
-         FROM diagrams WHERE owner_id = $1 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC`,
-        [user.id, c.history.policy.trashDays || 36500],
+         FROM diagrams WHERE workspace_id = $1 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC`,
+        [workspaceId, c.history.policy.trashDays || 36500],
       );
     },
   ],
@@ -413,7 +446,7 @@ const routes: [string, RegExp, Handler][] = [
     "POST",
     /^\/api\/trash\/([^/]+)\/restore$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0], true);
+      const { id } = await diagramIn(c, c.params[0], { trashed: true });
       const [row] = await c.db.query(`UPDATE diagrams SET deleted_at = NULL WHERE id = $1 RETURNING ${DIAGRAM_META}`, [id]);
       return row;
     },
@@ -422,7 +455,8 @@ const routes: [string, RegExp, Handler][] = [
     "DELETE",
     /^\/api\/trash\/([^/]+)$/,
     async (c) => {
-      const { id } = await ownDiagram(c, c.params[0], true);
+      // deleting for good cannot be undone: workspace admins only
+      const { id } = await diagramIn(c, c.params[0], { trashed: true, need: "admin" });
       await c.db.query(`DELETE FROM diagrams WHERE id = $1`, [id]);
       return { ok: true };
     },

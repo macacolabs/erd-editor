@@ -67,9 +67,10 @@ export interface Access {
 
 /** Role of `user` on diagram `id`: owner, else the role granted by `shareToken` when it belongs to this diagram. */
 export async function diagramRole(db: Db, user: User, id: number, shareToken?: string | null): Promise<Access | null> {
-  const own = await db.query<{ owner_id: number }>(`SELECT owner_id FROM diagrams WHERE id = $1 AND deleted_at IS NULL`, [id]);
-  if (!own[0]) return null;
-  if (own[0].owner_id === user.id) return { role: "owner", shareId: null };
+  const exists = await db.query(`SELECT 1 FROM diagrams WHERE id = $1 AND deleted_at IS NULL`, [id]);
+  if (!exists[0]) return null;
+  // members of the diagram's workspace have full rights ("owner")
+  if (await diagramAccess(db, user.id, id)) return { role: "owner", shareId: null };
   if (!shareToken) return null;
   const share = await activeShare(db, shareToken);
   return share && share.diagram_id === id ? { role: share.role, shareId: share.id } : null;

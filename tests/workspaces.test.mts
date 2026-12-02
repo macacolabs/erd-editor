@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 const root = new URL("..", import.meta.url).href.slice(0, -1);
+const { default: WebSocket } = await import(`${root}/node_modules/ws/wrapper.mjs`);
 const { openDb } = await import(`${root}/server/db.ts`);
 const { createCollab } = await import(`${root}/server/collab.ts`);
 const { createApi } = await import(`${root}/server/api.ts`);
@@ -30,7 +31,8 @@ const api = createApi(db, collab);
 const server = createServer((req, res) => void api(req, res).then((h: boolean) => { if (!h) { res.statusCode = 404; res.end(); } }));
 server.on("upgrade", (req, s, h) => { if (!collab.handleUpgrade(req, s, h)) s.destroy(); });
 await new Promise<void>((r) => server.listen(0, r));
-const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+const port = (server.address() as { port: number }).port;
+const base = `http://127.0.0.1:${port}`;
 type Jar = { cookie?: string };
 async function call(jar: Jar, method: string, path: string, body?: unknown) {
   const res = await fetch(base + path, {
@@ -141,6 +143,64 @@ if ((await workspaceRole(db, bobId, team.id)) === null) await call(alice, "POST"
 else await call(alice, "PATCH", `/api/workspaces/${team.id}/members/${bobId}`, { role: "member" });
 assert.equal(await workspaceRole(db, aliceId, team.id), "admin");
 assert.equal(await workspaceRole(db, bobId, team.id), "member");
+
+// ---- diagrams belong to workspaces ----
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function join(jar: Jar, id: number, q = "") {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/diagram/${id}${q}`, { headers: jar.cookie ? { cookie: jar.cookie } : {} });
+  const frames: any[] = [];
+  let closed = false;
+  ws.on("message", (d: Buffer) => frames.push(JSON.parse(d.toString())));
+  ws.on("open", () => ws.send(JSON.stringify({ type: "hello", pending: [] })));
+  ws.on("close", () => (closed = true));
+  ws.on("error", () => {});
+  for (let i = 0; i < 300 && !frames.some((f) => f.type === "init" || f.type === "error") && !closed; i++) await sleep(10);
+  return { ws, frames, isClosed: () => closed, init: frames.find((f) => f.type === "init") };
+}
+const bobPersonal = await personalOf(bobId);
+const td = (await call(bob, "POST", "/api/diagrams", { name: "주문", data: file, workspaceId: team.id })).body;
+assert.equal(td.workspace_id, team.id);
+const teamList = (await call(alice, "GET", `/api/diagrams?workspace=${team.id}`)).body;
+assert.deepEqual(teamList.map((d: { name: string; owner_name: string }) => [d.name, d.owner_name]), [["주문", "bob1"]]);
+assert.equal((await call(alice, "GET", "/api/diagrams")).body.length, 1, "no parameter: personal workspace");
+assert.equal((await call(carol, "GET", `/api/diagrams?workspace=${team.id}`)).status, 404);
+assert.equal((await call(alice, "GET", `/api/diagrams/${td.id}`)).body.workspace_id, team.id);
+assert.equal((await call(alice, "PUT", `/api/diagrams/${td.id}`, { data: file })).status, 200, "teammate edits");
+assert.equal((await call(alice, "PATCH", `/api/diagrams/${td.id}`, { name: "주문2" })).status, 200);
+assert.equal((await call(carol, "GET", `/api/diagrams/${td.id}`)).status, 404);
+assert.equal((await call(carol, "PUT", `/api/diagrams/${td.id}`, { data: file })).status, 404);
+assert.equal((await call(carol, "POST", "/api/diagrams", { name: "x", data: file, workspaceId: team.id })).status, 404);
+assert.equal((await call(alice, "GET", `/api/diagrams/${td.id}/versions`)).status, 200);
+assert.equal((await call(alice, "GET", `/api/diagrams/${td.id}/shares`)).status, 200);
+// collaboration: a teammate joins with full rights, an outsider is refused
+const sAlice = await join(alice, td.id);
+assert.equal(sAlice.init?.you.role, "owner");
+const sCarol = await join(carol, td.id);
+assert.ok(sCarol.frames.some((f) => f.type === "error" && f.code === "forbidden"));
+sAlice.ws.close();
+// trash: members trash and restore, only admins purge
+assert.equal((await call(bob, "DELETE", `/api/diagrams/${td.id}`)).status, 200);
+assert.equal((await call(alice, "GET", `/api/trash?workspace=${team.id}`)).body[0].id, td.id);
+assert.equal((await call(carol, "GET", `/api/trash?workspace=${team.id}`)).status, 404);
+assert.equal((await call(alice, "GET", "/api/trash")).body.length, 0, "personal trash is separate");
+assert.equal((await call(bob, "POST", `/api/trash/${td.id}/restore`)).status, 200);
+const doomed = (await call(bob, "POST", "/api/diagrams", { name: "버릴것", data: file, workspaceId: team.id })).body;
+await call(bob, "DELETE", `/api/diagrams/${doomed.id}`);
+assert.equal((await call(bob, "DELETE", `/api/trash/${doomed.id}`)).status, 403, "purge is admin only");
+assert.equal((await call(alice, "DELETE", `/api/trash/${doomed.id}`)).status, 200);
+assert.equal((await call(alice, "DELETE", `/api/workspaces/${team.id}`)).body.error, "not_empty");
+// moving between workspaces
+const bobOwn = (await call(bob, "POST", "/api/diagrams", { name: "밥개인", data: file })).body;
+assert.equal(bobOwn.workspace_id, bobPersonal);
+assert.equal((await call(bob, "POST", `/api/diagrams/${bobOwn.id}/move`, { workspaceId: alicePersonal })).status, 404, "target not mine");
+assert.equal((await call(bob, "POST", `/api/diagrams/${bobOwn.id}/move`, { workspaceId: team.id })).status, 200, "personal -> team");
+assert.equal((await call(alice, "GET", `/api/diagrams/${bobOwn.id}`)).status, 200);
+assert.equal((await call(bob, "POST", `/api/diagrams/${bobOwn.id}/move`, { workspaceId: bobPersonal })).status, 403, "out of a team: admin only");
+const sBob = await join(bob, bobOwn.id);
+assert.equal((await call(alice, "POST", `/api/diagrams/${bobOwn.id}/move`, { workspaceId: alicePersonal })).status, 200);
+for (let i = 0; i < 100 && !sBob.isClosed(); i++) await sleep(10);
+assert.ok(sBob.isClosed(), "bob's editor closes when the diagram leaves the team");
+assert.equal((await call(bob, "GET", `/api/diagrams/${bobOwn.id}`)).status, 404);
 
 // ---- end ----
 await collab.shutdown();

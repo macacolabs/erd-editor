@@ -469,7 +469,11 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
               : [];
             if (s.length) {
               if (c.shareId === null) {
-                const own = await db.query(`SELECT 1 FROM diagrams WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL`, [room.id, c.user.id]);
+                const own = await db.query(
+                  `SELECT 1 FROM diagrams d JOIN workspace_members m ON m.workspace_id = d.workspace_id AND m.user_id = $2
+                   WHERE d.id = $1 AND d.deleted_at IS NULL`,
+                  [room.id, c.user.id],
+                );
                 ok = own.length > 0;
               } else {
                 const sh = await db.query(
