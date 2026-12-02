@@ -6,7 +6,7 @@ import type { Db } from "./db.ts";
 import type { Collab } from "./collab.ts";
 import type { History } from "./history.ts";
 import { diagramAccess, personalWorkspaceId, workspaceRole } from "./access.ts";
-import { VersionConflict } from "./collab.ts";
+import { CommitRefused, VersionConflict } from "./collab.ts";
 import type { EditLocks, LockInfo } from "./edit-locks.ts";
 import { toFile, type EditorDoc } from "./doc-format.ts";
 import { buildSql } from "../src/components/erd/sql.ts";
@@ -53,6 +53,8 @@ export interface ToolCtx {
   scopes: Set<Scope>;
   /** shown to people as who holds a lock, e.g. "Claude" */
   clientName: string;
+  /** OAuth grant of the connection (absent for static tokens) */
+  grantId?: number;
 }
 
 export interface ToolResult {
@@ -265,7 +267,9 @@ const locksOf = (ctx: ToolCtx) => {
   return ctx.locks as EditLocks;
 };
 
-const holderOf = (ctx: ToolCtx) => ({ userId: ctx.user.id, username: ctx.user.username, clientName: ctx.clientName });
+const holderOf = (ctx: ToolCtx) => ({ userId: ctx.user.id, username: ctx.user.username, clientName: ctx.clientName, grantId: ctx.grantId });
+
+const STOPPED = "the user stopped this editing session (작업 중지) in the editor; stop editing and tell the user";
 
 /** "alice's Claude is editing diagram 3; free in about 80 s" */
 function lockedMessage(id: number, lock: LockInfo) {
@@ -283,8 +287,7 @@ type Change = { doc: Doc; summary: string; data?: unknown };
 async function edit(ctx: ToolCtx, a: { diagram_id: number; edit_token: string }, fn: (doc: Doc) => Change): Promise<ToolResult> {
   const locks = locksOf(ctx);
   const t = locks.touch(a.diagram_id, a.edit_token);
-  if (t === "stopped")
-    throw new ToolError("the user stopped this editing session (작업 중지) in the editor; stop editing and tell the user");
+  if (t === "stopped") throw new ToolError(STOPPED);
   if (t === "missing") {
     const lock = locks.current(a.diagram_id);
     throw new ToolError(lock ? lockedMessage(a.diagram_id, lock) : "call start_editing first (the edit token is unknown or expired)");
@@ -295,9 +298,18 @@ async function edit(ctx: ToolCtx, a: { diagram_id: number; edit_token: string },
     const problem = validateDoc(r.doc);
     if (problem) throw new ToolError(`the change would make the diagram invalid: ${problem}`);
     try {
-      const version = await ctx.collab.commitDoc(a.diagram_id, r.doc as unknown as EditorDoc, { baseVersion: d.version, userId: ctx.user.id });
+      const version = await ctx.collab.commitDoc(a.diagram_id, r.doc as unknown as EditorDoc, {
+        baseVersion: d.version,
+        userId: ctx.user.id,
+        // the stop button may have been pressed while this edit was being prepared
+        guard: () => locks.check(a.diagram_id, a.edit_token) === "ok",
+      });
       return ok(`${r.summary} (version ${version})`, r.data);
     } catch (e) {
+      if (e instanceof CommitRefused) {
+        if (locks.check(a.diagram_id, a.edit_token) === "stopped") throw new ToolError(STOPPED);
+        throw new ToolError("the edit lock ended before this change was saved; call start_editing again");
+      }
       if (!(e instanceof VersionConflict)) throw e;
     }
   }

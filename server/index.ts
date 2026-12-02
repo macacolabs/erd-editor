@@ -32,7 +32,10 @@ const locks = createEditLocks({
 const collab = createCollab(db, log, { onSaved: (id, version, data) => history.autoCheckpoint(id, version, data), locks });
 notifyVersions = (id) => collab.notify(id, { type: "versions" });
 notifyLock = (id, lock) => collab.notify(id, { type: "lock", lock });
-const oauth = createOAuth({ db, collab, publicUrl: publicUrlFromEnv });
+const oauth = createOAuth({ db, collab, locks, publicUrl: publicUrlFromEnv });
+// OAuth housekeeping: spent codes, expired tokens, long-revoked grants
+void oauth.cleanup().catch((e: Error) => log(`oauth cleanup failed: ${e.message}`));
+setInterval(() => void oauth.cleanup().catch(() => {}), 24 * 3600 * 1000).unref();
 const api = createApi(db, collab, log, history, locks, oauth);
 const staticTokens = staticTokenAuth(db);
 // claude.ai connectors bring OAuth access tokens; Claude Code / Desktop may use a static token from the settings

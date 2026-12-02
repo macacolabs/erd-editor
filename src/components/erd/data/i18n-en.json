@@ -624,5 +624,7 @@
   "mcp.lastUsed": "last used {date}",
   "mcp.disconnect": "Disconnect",
   "mcp.cliTitle": "Tokens for Claude Code / Desktop",
-  "common.copied": "Copied"
+  "common.copied": "Copied",
+  "mcp.disconnectTitle": "Disconnect",
+  "mcp.disconnectMessage": "Disconnect {name}? An editing session it holds stops right away. To use it again, connect again from claude.ai."
 }

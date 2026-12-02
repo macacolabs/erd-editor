@@ -8,6 +8,8 @@ export interface LockHolder {
   username: string;
   /** e.g. "Claude" — shown in the editor's banner */
   clientName: string;
+  /** OAuth grant the session came through (disconnecting the app ends its locks) */
+  grantId?: number;
 }
 
 export interface LockInfo {
@@ -23,6 +25,10 @@ export interface EditLocks {
   start(diagramId: number, holder: LockHolder, token?: string): StartResult;
   /** before a write: extends the lock on "ok"; "stopped" = someone pressed the stop button for this session */
   touch(diagramId: number, token: string): "ok" | "stopped" | "missing";
+  /** like touch, without extending (the last check right before a commit) */
+  check(diagramId: number, token: string): "ok" | "stopped" | "missing";
+  /** end every lock whose holder matches (an app was disconnected); those sessions count as stopped */
+  releaseWhere(match: (holder: LockHolder) => boolean): number;
   finish(diagramId: number, token: string): boolean;
   /** the stop button: frees the diagram and marks the session stopped */
   release(diagramId: number): boolean;
@@ -97,6 +103,22 @@ export function createEditLocks(o: {
       }
       pruneStopped();
       return stopped.has(token) ? "stopped" : "missing";
+    },
+    check(id, token) {
+      const h = live(id);
+      if (h && h.token === token) return "ok";
+      pruneStopped();
+      return stopped.has(token) ? "stopped" : "missing";
+    },
+    releaseWhere(match) {
+      let n = 0;
+      for (const [id, h] of [...held]) {
+        if (!match(h.holder)) continue;
+        stopped.set(h.token, now());
+        drop(id);
+        n++;
+      }
+      return n;
     },
     finish(id, token) {
       const h = live(id);

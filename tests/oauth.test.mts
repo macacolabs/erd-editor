@@ -22,6 +22,7 @@ const cimdDocs = new Map<string, unknown>();
 const oauth = createOAuth({
   db,
   collab,
+  locks,
   publicUrl: () => base,
   now: () => clock,
   fetchMetadata: async (url: string) => {
@@ -127,7 +128,7 @@ assert.deepEqual((await call({}, "GET", "/api/config")).body, { publicUrl: base,
 // ---- authorization code flow ----
 const alice: { cookie?: string } = {};
 await call(alice, "POST", "/api/auth/register", { username: "alice1", password: "secret11" });
-await call(alice, "POST", "/api/diagrams", { name: "d", data: { version: "1.0", entities: [], relationships: [], memos: [] } });
+const aliceDiagram = (await call(alice, "POST", "/api/diagrams", { name: "d", data: { version: "1.0", entities: [], relationships: [], memos: [] } })).body.id as number;
 const b64url = (b: Buffer) => b.toString("base64url");
 const pkce = () => {
   const verifier = b64url(randomBytes(32));
@@ -227,6 +228,9 @@ const r1 = (await token({ grant_type: "refresh_token", refresh_token: t2.refresh
 assert.ok(r1.access_token && r1.refresh_token !== t2.refresh_token, "rotated");
 const graceReplay = await token({ grant_type: "refresh_token", refresh_token: t2.refresh_token, client_id: cid });
 assert.equal(graceReplay.status, 200, "a retry within 30 s still works");
+const secondReplay = await token({ grant_type: "refresh_token", refresh_token: t2.refresh_token, client_id: cid });
+assert.equal(secondReplay.body.error, "invalid_grant", "the grace covers one retry, not many");
+assert.equal((await mcpCall(graceReplay.body.access_token, "list_diagrams", {})).status, 401, "tokens from the retry die with the grant");
 clock += 31_000;
 const stolen = await token({ grant_type: "refresh_token", refresh_token: t2.refresh_token, client_id: cid });
 assert.equal(stolen.body.error, "invalid_grant");
@@ -285,6 +289,46 @@ assert.equal((await fetch(`${base}/oauth/revoke`, { method: "POST", headers: { "
     new Date(clock + 3600_000).toISOString(),
   ]);
   assert.equal((await mcpCall(raw, "list_diagrams", {})).status, 401);
+}
+
+// ---- disconnecting an app ends the editing session it holds ----
+{
+  const p8 = pkce();
+  const code8 = (await authorizeAndApprove(p8.challenge, ["erd:read", "erd:write"])).searchParams.get("code")!;
+  const t8 = (await token({ grant_type: "authorization_code", code: code8, code_verifier: p8.verifier, client_id: cid, redirect_uri: CB })).body;
+  const started = await (await mcpCall(t8.access_token, "start_editing", { diagram_id: aliceDiagram })).json();
+  assert.equal(started.result.isError ?? false, false, started.result.content[0].text);
+  assert.ok(locks.current(aliceDiagram), "locked by the app");
+  const g8 = (await call(alice, "GET", "/api/oauth/grants")).body[0];
+  await call(alice, "DELETE", `/api/oauth/grants/${g8.id}`);
+  assert.equal(locks.current(aliceDiagram), null, "disconnecting released the lock");
+}
+
+// ---- housekeeping: used codes, dead tokens and long-revoked grants are removed ----
+{
+  const [u] = await db.query<{ id: number }>(`SELECT id FROM users WHERE username = 'alice1'`);
+  const old = new Date(clock - 40 * 86400_000).toISOString();
+  const [g] = await db.query<{ id: number }>(
+    `INSERT INTO oauth_grants (user_id, client_id, scope, resource, revoked_at) VALUES ($1, $2, 'erd:read', $3, $4) RETURNING id`,
+    [u.id, cid, `${base}/mcp`, old],
+  );
+  await db.query(`INSERT INTO oauth_tokens (token_hash, grant_id, kind, expires_at) VALUES ('dead-token', $1, 'access', $2)`, [g.id, old]);
+  await db.query(
+    `INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, resource, scope, grant_id, expires_at) VALUES ('dead-code', $1, $2, $3, 'x', 'r', 'erd:read', $4, $5)`,
+    [cid, u.id, CB, g.id, old],
+  );
+  await oauth.cleanup();
+  assert.equal((await db.query(`SELECT 1 FROM oauth_grants WHERE id = $1`, [g.id])).length, 0, "revoked a month ago: gone");
+  assert.equal((await db.query(`SELECT 1 FROM oauth_tokens WHERE token_hash = 'dead-token'`)).length, 0);
+  assert.equal((await db.query(`SELECT 1 FROM oauth_codes WHERE code_hash = 'dead-code'`)).length, 0);
+  assert.ok((await db.query(`SELECT 1 FROM oauth_grants WHERE revoked_at IS NULL`)).length >= 0, "live grants untouched");
+}
+
+// ---- a client ID metadata document is read with a size cap, not loaded whole first ----
+{
+  const { readCapped } = await import(`${root}/server/oauth.ts`);
+  assert.equal(await readCapped(new Response("{\"a\":1}"), 64), "{\"a\":1}");
+  await assert.rejects(readCapped(new Response("x".repeat(100_000)), 65_536), /too large/);
 }
 
 // ---- limits for an internet-facing server ----

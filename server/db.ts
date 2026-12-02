@@ -239,6 +239,12 @@ CREATE TABLE oauth_tokens (
 );
 CREATE INDEX oauth_tokens_grant_idx ON oauth_tokens(grant_id)`,
   },
+  {
+    id: 8,
+    name: "refresh retry used once",
+    // a refresh token presented again within the grace period is honoured once; this records that it was
+    sql: `ALTER TABLE oauth_tokens ADD COLUMN IF NOT EXISTS grace_used_at TIMESTAMPTZ`,
+  },
 ];
 
 async function migrate(db: Db, upTo = Infinity) {

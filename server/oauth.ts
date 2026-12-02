@@ -12,6 +12,7 @@ import { randomToken, sha256 } from "./auth.ts";
 import { clientIp, createLimiter } from "./rate-limit.ts";
 import type { McpAuth } from "./mcp.ts";
 import type { Scope } from "./mcp-tools.ts";
+import type { EditLocks } from "./edit-locks.ts";
 
 export const SCOPES = ["erd:read", "erd:write"] as const;
 
@@ -28,6 +29,8 @@ export interface OAuthDeps {
   db: Db;
   collab: Collab;
   publicUrl: () => string | null;
+  /** edit locks: disconnecting an app ends the editing sessions it holds */
+  locks?: EditLocks | null;
   /** fetches a client ID metadata document (injectable for tests); the default refuses non-public addresses */
   fetchMetadata?: (url: string) => Promise<unknown>;
   now?: () => number;
@@ -91,9 +94,26 @@ async function fetchPublicJson(url: string): Promise<unknown> {
   if (!addrs.length || addrs.some((a) => !isPublicAddress(a.address))) throw new Error("not a public address");
   const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000), headers: { accept: "application/json" } });
   if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-  const text = await res.text();
-  if (Buffer.byteLength(text) > MAX_METADATA_BYTES) throw new Error("too large");
-  return JSON.parse(text);
+  return JSON.parse(await readCapped(res, MAX_METADATA_BYTES));
+}
+
+/** The body as text, reading at most `max` bytes (a larger body is cancelled, not buffered). */
+export async function readCapped(res: Response, max: number): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      throw new Error("too large");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -364,7 +384,11 @@ export function createOAuth(deps: OAuthDeps) {
 
   const accessTtlMs = () => Math.max(1, Number(process.env.MCP_ACCESS_TTL_MIN ?? 60)) * 60_000;
   const refreshTtlMs = () => Math.max(1, Number(process.env.MCP_REFRESH_TTL_DAYS ?? 30)) * 86400_000;
-  const revokeGrant = (grantId: number) => db.query(`UPDATE oauth_grants SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, [grantId]);
+  /** end a grant; editing sessions that came through it end too */
+  const revokeGrant = async (grantId: number) => {
+    await db.query(`UPDATE oauth_grants SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, [grantId]);
+    deps.locks?.releaseWhere((h) => h.grantId === grantId);
+  };
 
   async function issue(grantId: number, scope: string) {
     const access = `erd_at_${randomToken(32)}`;
@@ -447,8 +471,14 @@ export function createOAuth(deps: OAuthDeps) {
       if (new Date(t.expires_at).getTime() <= now()) return oauthError(res, 400, "invalid_grant", "refresh token expired");
       if (f.resource && f.resource !== t.resource && f.resource !== base) return oauthError(res, 400, "invalid_target");
       if (t.used_at) {
-        // a retry right after a lost response is fine; a late replay means the token leaked
-        if (now() - new Date(t.used_at).getTime() <= 30_000) return send(res, 200, await issue(t.grant_id, t.scope));
+        // one retry right after a lost response is fine; a late or repeated replay means the token leaked
+        if (now() - new Date(t.used_at).getTime() <= 30_000) {
+          const first = await db.query(`UPDATE oauth_tokens SET grace_used_at = $2 WHERE token_hash = $1 AND grace_used_at IS NULL RETURNING token_hash`, [
+            hash,
+            new Date(now()).toISOString(),
+          ]);
+          if (first.length) return send(res, 200, await issue(t.grant_id, t.scope));
+        }
         await revokeGrant(t.grant_id);
         return oauthError(res, 400, "invalid_grant", "refresh token reused");
       }
@@ -486,7 +516,7 @@ export function createOAuth(deps: OAuthDeps) {
     if (!t.last_used_at || now() - new Date(t.last_used_at).getTime() > 60_000)
       await db.query(`UPDATE oauth_grants SET last_used_at = $2 WHERE id = $1`, [t.grant_id, new Date(now()).toISOString()]);
     const scopes = new Set(t.scope.split(" ").filter((s): s is Scope => (SCOPES as readonly string[]).includes(s)));
-    return { user: { id: t.user_id, username: t.username }, scopes, clientName: t.client_name };
+    return { user: { id: t.user_id, username: t.username }, scopes, clientName: t.client_name, grantId: t.grant_id };
   }
 
   const grants = {
@@ -499,6 +529,7 @@ export function createOAuth(deps: OAuthDeps) {
       ),
     async revoke(userId: number, grantId: number) {
       const rows = await db.query(`UPDATE oauth_grants SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL RETURNING id`, [grantId, userId]);
+      if (rows.length) deps.locks?.releaseWhere((h) => h.grantId === grantId);
       return rows.length > 0;
     },
   };
@@ -535,9 +566,18 @@ export function createOAuth(deps: OAuthDeps) {
     return true;
   }
 
+  /** daily housekeeping: spent codes, expired tokens, grants revoked more than 30 days ago */
+  async function cleanup() {
+    const day = new Date(now() - 86400_000).toISOString();
+    await db.query(`DELETE FROM oauth_codes WHERE expires_at < $1`, [day]);
+    await db.query(`DELETE FROM oauth_tokens WHERE expires_at < $1`, [new Date(now()).toISOString()]);
+    await db.query(`DELETE FROM oauth_grants WHERE revoked_at < $1`, [new Date(now() - 30 * 86400_000).toISOString()]);
+  }
+
   return {
     handle,
     authenticate,
+    cleanup,
     consent,
     grants,
     publicUrl: deps.publicUrl,

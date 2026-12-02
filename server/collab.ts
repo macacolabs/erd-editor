@@ -65,6 +65,13 @@ const HELLO_TIMEOUT_MS = 10_000;
 const PATH = /^\/ws\/diagram\/(\d+)$/;
 const OP_ID = /^[A-Za-z0-9_:.-]{1,100}$/;
 
+/** commitDoc's `guard` said no (e.g. the Claude session lost its edit lock): nothing was committed */
+export class CommitRefused extends Error {
+  constructor() {
+    super("commit_refused");
+  }
+}
+
 export class VersionConflict extends Error {
   readonly version: number;
   constructor(version: number) {
@@ -80,7 +87,16 @@ export interface Collab {
    * Replace the whole document through the op log (REST save, restore). With `baseVersion`, refuses with
    * VersionConflict when the document has moved on. Returns the new version.
    */
-  commitDoc(id: number, doc: EditorDoc, opts?: { baseVersion?: number; userId?: number }): Promise<number>;
+  commitDoc(
+    id: number,
+    doc: EditorDoc,
+    opts?: {
+      baseVersion?: number;
+      userId?: number;
+      /** checked inside the room queue, right before committing; false → CommitRefused */
+      guard?: () => boolean;
+    },
+  ): Promise<number>;
   /** live document and version of a diagram (from memory when a room is open) */
   current(id: number): Promise<{ doc: EditorDoc; version: number } | null>;
   /** diagram deleted: drop everyone */
@@ -387,12 +403,21 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
     }
     // the socket may have closed while the session / room was being looked up: its close event is already gone
     if (ws.readyState !== ws.OPEN) return;
+    // access may have ended while the room loaded (removed from the team, link revoked): the immediate re-check
+    // that came with it did not see this socket yet, so check again before admitting it
+    const now = await diagramRole(db, user, id, share);
+    if (!now) {
+      ws.send(JSON.stringify({ type: "error", code: "forbidden", message: "no access" }));
+      ws.close(4403, "forbidden");
+      return;
+    }
+    if (ws.readyState !== ws.OPEN) return;
     const client: Client = {
       ws,
       clientId: randomUUID(),
       user,
-      role: access.role,
-      shareId: access.shareId,
+      role: now.role,
+      shareId: now.shareId,
       sessionHash: user.sessionHash ?? null,
       focus: null,
       joined: false,
@@ -459,6 +484,7 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       const room = await getRoom(id);
       if (!room) throw new Error("not_found");
       const version = await enqueue(room, async () => {
+        if (o.guard && !o.guard()) throw new CommitRefused();
         if (o.baseVersion !== undefined && o.baseVersion !== room.version) throw new VersionConflict(room.version);
         const entries = diffDocs(room.doc, doc as unknown as Doc);
         if (entries.length === 0) return room.version;

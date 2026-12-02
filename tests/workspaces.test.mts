@@ -26,7 +26,20 @@ const { workspaceRole, diagramAccess } = await import(`${root}/server/access.ts`
 }
 
 const db = await openDb();
-const collab = createCollab(db, () => {}, { heartbeatMs: 300 });
+// lets a test run something at the moment the collaboration server issues a matching query
+let hook: { match: RegExp; run: () => Promise<void> } | null = null;
+const hookedDb = {
+  ...db,
+  query: async (sql: string, params?: unknown[]) => {
+    if (hook && hook.match.test(sql)) {
+      const h = hook;
+      hook = null;
+      await h.run();
+    }
+    return db.query(sql, params);
+  },
+};
+const collab = createCollab(hookedDb as typeof db, () => {}, { heartbeatMs: 300 });
 const api = createApi(db, collab);
 const server = createServer((req, res) => void api(req, res).then((h: boolean) => { if (!h) { res.statusCode = 404; res.end(); } }));
 server.on("upgrade", (req, s, h) => { if (!collab.handleUpgrade(req, s, h)) s.destroy(); });
@@ -231,6 +244,22 @@ assert.equal((await call(bob, "GET", `/api/shared/${viewLink.token}`)).body.role
 // moving a diagram keeps its links
 await call(alice, "POST", `/api/diagrams/${td.id}/move`, { workspaceId: alicePersonal });
 assert.equal((await call(carol, "GET", `/api/shared/${viewLink.token}`)).status, 200);
+
+// ---- removal while a join is still loading the room: the join must not slip through ----
+{
+  const t3 = (await call(alice, "POST", "/api/workspaces", { name: "경쟁" })).body;
+  await call(alice, "POST", `/api/workspaces/${t3.id}/members`, { username: "bob1" });
+  const fresh = (await call(alice, "POST", "/api/diagrams", { name: "새것", data: file, workspaceId: t3.id })).body.id as number;
+  hook = {
+    match: /FROM diagram_ops/,
+    run: async () => {
+      await db.query(`DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`, [t3.id, bobId]);
+    },
+  };
+  const s = await join(bob, fresh);
+  assert.equal(s.init, undefined, "no init for someone removed during the join");
+  assert.ok(s.frames.some((f) => f.type === "error" && f.code === "forbidden"));
+}
 
 // ---- end ----
 await collab.shutdown();

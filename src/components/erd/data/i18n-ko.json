@@ -624,5 +624,7 @@
   "mcp.lastUsed": "마지막 사용 {date}",
   "mcp.disconnect": "연결 끊기",
   "mcp.cliTitle": "Claude Code / Desktop용 토큰",
-  "common.copied": "복사됨"
+  "common.copied": "복사됨",
+  "mcp.disconnectTitle": "연결 끊기",
+  "mcp.disconnectMessage": "{name}의 연결을 끊을까요? 지금 편집 중이면 그 작업도 바로 멈춥니다. 다시 쓰려면 claude.ai에서 다시 연결해야 합니다."
 }

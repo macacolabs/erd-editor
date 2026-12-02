@@ -101,7 +101,9 @@ assert.equal(
 const other = await callTool(ctx(B), "start_editing", { diagram_id: td });
 assert.equal(other.isError, true);
 assert.match(other.text, /alice1/, "second Claude is told who holds the diagram");
+const beforeB = JSON.stringify((await collab.current(td))!.doc);
 assert.match((await callTool(ctx(B), "add_entity", { diagram_id: td, edit_token: "x", name: "z" })).text, /alice1/, "a wrong token on a held diagram names the holder");
+assert.equal(JSON.stringify((await collab.current(td))!.doc), beforeB, "the refused write changed nothing");
 assert.match((await callTool(ctx(A, ["erd:read"]), "add_entity", { diagram_id: td, edit_token: tok, name: "z" })).text, /read-only/);
 assert.equal((await callTool(ctx(C), "start_editing", { diagram_id: td })).isError, true, "outsider cannot lock");
 const added = await callTool(ctx(A), "add_entity", {
@@ -174,6 +176,15 @@ assert.equal((await callTool(ctx(A), "delete_entity", { diagram_id: td, edit_tok
 assert.equal((await callTool(ctx(A), "finish_editing", { diagram_id: td, edit_token: t2 })).isError ?? false, false);
 assert.equal((await call(bob, "PUT", `/api/diagrams/${td}`, { data: file })).status, 200, "unlocked again");
 assert.match((await callTool(ctx(A), "add_memo", { diagram_id: td, edit_token: t2, text: "x" })).text, /start_editing/, "finished session must lock again");
+// the stop button pressed while an edit is already under way wins: the edit is not committed
+{
+  const t3 = (await callTool(ctx(A), "start_editing", { diagram_id: td })).data.edit_token;
+  const memos = (await collab.current(td))!.doc.memos.length;
+  const racing = { ...collab, current: async (id: number) => (locks.release(id), collab.current(id)) };
+  const r = await callTool({ ...ctx(A), collab: racing }, "add_memo", { diagram_id: td, edit_token: t3, text: "late" });
+  assert.match(r.text, /stopped/);
+  assert.equal((await collab.current(td))!.doc.memos.length, memos, "nothing committed after the stop");
+}
 // create_diagram hands out a lock on the new diagram
 const cd = await callTool(ctx(B), "create_diagram", { name: "새 ERD", workspace_id: team.id });
 assert.equal(cd.isError ?? false, false, cd.text);

@@ -16,6 +16,8 @@ export interface McpAuth {
   scopes: Set<Scope>;
   /** who holds an edit lock, as people see it */
   clientName: string;
+  /** OAuth grant (absent for static tokens) */
+  grantId?: number;
 }
 
 export const MCP_SCOPES = "erd:read erd:write";

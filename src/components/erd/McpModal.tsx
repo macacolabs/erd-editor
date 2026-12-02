@@ -2,7 +2,7 @@
 // MCP connection modal.
 // The endpoint shown is this origin + "/mcp".
 import { useEffect, useState } from "react";
-import { useAuthStore, useMcpStore } from "./app-stores";
+import { confirmDialog, useAuthStore, useMcpStore } from "./app-stores";
 import { api, errorMessage, type ConnectedApp, type IssuedMcpToken, type McpToken } from "./api";
 import { getT, useT } from "./i18n";
 
@@ -73,6 +73,14 @@ export function McpModal() {
   }, [authed]);
 
   const disconnect = async (id: number) => {
+    const app = apps.find((a) => a.id === id);
+    const ok = await confirmDialog({
+      title: t("mcp.disconnectTitle"),
+      message: t("mcp.disconnectMessage", { name: app?.clientName ?? "" }),
+      confirmText: t("mcp.disconnect"),
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.disconnectApp(id);
       setApps(await api.listConnectedApps());
