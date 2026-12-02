@@ -3,7 +3,9 @@
 import { useState, type ReactNode } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { useErdStore } from "../store";
-import { SAMPLE_KEYS, useAuthStore, useDiagramStore, useShareStore, type SampleKey } from "../app-stores";
+import { alertDialog, SAMPLE_KEYS, useAuthStore, useDiagramStore, useShareStore, useWorkspaceStore, type SampleKey } from "../app-stores";
+import { api, errorMessage } from "../api";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { useCollabStore } from "../collab";
 import { useT } from "../i18n";
 import { useWorkbenchStore } from "../workbench";
@@ -39,6 +41,58 @@ function SectionHeader({
   );
 }
 
+/** "Move to another workspace…": only workspaces the user may move this diagram into. */
+function MoveButton({ diagramId, name }: { diagramId: number; name: string }) {
+  const t = useT();
+  const list = useWorkspaceStore((s) => s.list);
+  const currentId = useWorkspaceStore((s) => s.currentId);
+  const [open, setOpen] = useState(false);
+  const current = list.find((w) => w.id === currentId);
+  // taking a diagram out of a team is for that team's admins
+  const targets = current && (current.kind === "personal" || current.role === "admin") ? list.filter((w) => w.id !== currentId) : [];
+  if (!targets.length) return null;
+  const move = async (to: number) => {
+    setOpen(false);
+    try {
+      await api.moveDiagram(diagramId, to);
+      await useWorkspaceStore.getState().refresh();
+      await useDiagramStore.getState().fetchList();
+    } catch (e) {
+      await alertDialog(errorMessage(e));
+    }
+  };
+  return (
+    <span className="relative">
+      <button
+        className={iconBtn}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        title={t("sidebar.move")}
+        aria-label={`${t("sidebar.move")}: ${name}`}
+      >
+        <span className="material-symbols-outlined text-[14px]">drive_file_move</span>
+      </button>
+      {open && (
+        <span
+          className="absolute right-0 top-full mt-1 z-30 min-w-44 py-1 flex flex-col rounded-md border border-outline-variant bg-surface-container-low shadow-lg"
+          onClick={(e) => e.stopPropagation()}
+          onMouseLeave={() => setOpen(false)}
+        >
+          <span className="px-3 py-1 text-[11px] text-on-surface-variant">{t("sidebar.moveTo")}</span>
+          {targets.map((w) => (
+            <button key={w.id} className="h-7 px-3 flex items-center gap-2 text-[12px] text-on-surface text-left hover:bg-surface-variant cursor-pointer" onClick={() => void move(w.id)}>
+              <span className="material-symbols-outlined text-[14px]">{w.kind === "personal" ? "person" : "groups"}</span>
+              <span className="truncate">{w.kind === "personal" ? t("workspace.personal") : w.name}</span>
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function Explorer() {
   const t = useT();
   const rf = useReactFlow();
@@ -52,6 +106,7 @@ function Explorer() {
   const duplicate = useDiagramStore((s) => s.duplicate);
   const remove = useDiagramStore((s) => s.remove);
   const phone = useErdStore((s) => s.deviceReadOnly);
+  const inTeam = useWorkspaceStore((s) => s.list.find((w) => w.id === s.currentId)?.kind === "team");
   const entities = useErdStore((s) => s.entities);
   const memos = useErdStore((s) => s.memos);
   const selectedEntityId = useErdStore((s) => s.selectedEntityId);
@@ -81,8 +136,9 @@ function Explorer() {
 
   return (
     <>
+      {status === "authed" && <WorkspaceSwitcher compact={phone} />}
       <SectionHeader
-        title={t("sidebar.myDiagrams")}
+        title={t(status === "authed" ? "sidebar.diagrams" : "sidebar.myDiagrams")}
         open={openDiagrams}
         onToggle={() => setOpenDiagrams((v) => !v)}
         actions={
@@ -117,8 +173,14 @@ function Explorer() {
                 >
                   <span className="material-symbols-outlined text-[15px] text-on-surface-variant shrink-0">schema</span>
                   <span className="truncate flex-1">{d.name}</span>
+                  {inTeam && d.owner_name && (
+                    <span className="shrink-0 max-w-20 truncate text-[11px] text-on-surface-variant group-hover:hidden" title={t("sidebar.createdBy", { name: d.owner_name })}>
+                      {d.owner_name}
+                    </span>
+                  )}
                   {/* hover-only actions: invisible but tappable on phones, so hidden there */}
-                  <span className={`${phone ? "hidden" : "flex"} opacity-0 group-hover:opacity-100`}>
+                  <span className={`${phone ? "hidden" : "flex"} opacity-0 group-hover:opacity-100 focus-within:opacity-100`}>
+                    <MoveButton diagramId={d.id} name={d.name} />
                     <button
                       className={iconBtn}
                       onClick={(e) => {

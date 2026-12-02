@@ -31,6 +31,7 @@ import { useWorkbenchStore } from "./workbench";
 import { AuthModal } from "./AuthModal";
 import { McpModal } from "./McpModal";
 import { ShareModal } from "./ShareModal";
+import { TeamSettingsModal } from "./TeamSettingsModal";
 import { SchemaToolsModal } from "./SchemaTools";
 import { DialogHost } from "./DialogHost";
 import {
@@ -236,6 +237,7 @@ export function App() {
       {authOpen && <AuthModal />}
       {mcpOpen && <McpModal />}
       {shareOpen && <ShareModal />}
+      <TeamSettingsModal />
       <SchemaToolsModal />
       {sharedError && (
         <div

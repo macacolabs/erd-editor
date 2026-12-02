@@ -380,9 +380,16 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   restoreLastOpened: async () => {
     const id = getLastId();
     if (id === null) return;
+    // it may live in another workspace than the one the explorer shows: open() switches there
     if (!get().list.find((d) => d.id === id)) {
-      setLastId(null);
-      return;
+      const reachable = await api.getDiagram(id).then(
+        () => true,
+        () => false,
+      );
+      if (!reachable) {
+        setLastId(null);
+        return;
+      }
     }
     try {
       await get().open(id);

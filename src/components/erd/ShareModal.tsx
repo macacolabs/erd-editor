@@ -197,6 +197,9 @@ export function ShareModal() {
                         {t(s.role === "editor" ? "share.roleEditor" : "share.roleViewer")}
                       </span>
                       <span className="flex-1 truncate">{s.label || t("share.unnamed")}</span>
+                      {s.created_by_name && (
+                        <span className="text-[10px] text-outline shrink-0">{t("share.createdBy", { name: s.created_by_name })}</span>
+                      )}
                       {s.expires_at && (
                         <span className="text-[10px] text-outline shrink-0">
                           {t("share.expiresAt", { date: new Date(s.expires_at).toLocaleDateString() })}

@@ -2,7 +2,7 @@
 // Side bar view "history": saved versions of the current diagram (restore, save now) and the trash.
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, type DiagramVersion, type TrashedDiagram } from "../api";
-import { alertDialog, confirmDialog, promptDialog, useAuthStore, useDiagramStore } from "../app-stores";
+import { alertDialog, confirmDialog, promptDialog, useAuthStore, useDiagramStore, useWorkspaceStore } from "../app-stores";
 import { useCollabStore } from "../collab";
 import { useLocaleStore, useT } from "../i18n";
 import { useSchemaToolStore } from "../SchemaTools";
@@ -124,12 +124,15 @@ function Trash() {
   const fetchList = useDiagramStore((s) => s.fetchList);
   const listLen = useDiagramStore((s) => s.list.length);
   const [items, setItems] = useState<TrashedDiagram[] | null>(null);
+  // the trash of the workspace the explorer shows; deleting for good is for its admins
+  const workspaceId = useWorkspaceStore((s) => s.currentId);
+  const isAdmin = useWorkspaceStore((s) => s.list.find((w) => w.id === s.currentId)?.role === "admin");
   const reload = useCallback(() => {
     api
-      .listTrash()
+      .listTrash(workspaceId ?? undefined)
       .then(setItems)
       .catch(() => setItems([]));
-  }, []);
+  }, [workspaceId]);
   // the diagram list changes when something is moved to the trash
   useEffect(reload, [reload, listLen]);
 
@@ -175,9 +178,11 @@ function Trash() {
             <button className={btn} onClick={() => void restore(d)}>
               {t("trash.restore")}
             </button>
-            <button className={`${btn} text-[var(--erd-error)]`} onClick={() => void purge(d)} aria-label={`${t("trash.purge")}: ${d.name}`}>
-              <span className="material-symbols-outlined text-[15px]">delete_forever</span>
-            </button>
+            {isAdmin && (
+              <button className={`${btn} text-[var(--erd-error)]`} onClick={() => void purge(d)} aria-label={`${t("trash.purge")}: ${d.name}`}>
+                <span className="material-symbols-outlined text-[15px]">delete_forever</span>
+              </button>
+            )}
           </div>
         ))
       )}
