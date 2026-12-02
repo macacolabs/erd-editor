@@ -7,6 +7,40 @@ import { useT } from "./i18n";
 
 type Mode = "login" | "register";
 
+/** Sign-in form alone (the OAuth consent page; no sign-up there). */
+export function LoginForm() {
+  const t = useT();
+  const login = useAuthStore((s) => s.login);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const onSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busy) return;
+    setError("");
+    setBusy(true);
+    try {
+      await login(username.trim(), password);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const input = "h-9 px-3 rounded border border-outline-variant bg-surface text-sm text-on-surface outline-none focus:border-primary";
+  return (
+    <form className="flex flex-col gap-3" onSubmit={(e) => void onSubmit(e)} data-testid="consent-login">
+      <input className={input} value={username} onChange={(e) => setUsername(e.target.value)} placeholder={t("auth.username")} autoComplete="username" />
+      <input className={input} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t("auth.password")} autoComplete="current-password" />
+      {error && <p className="m-0 text-xs text-[var(--erd-error)]">{error}</p>}
+      <button type="submit" className="h-9 rounded bg-primary text-white text-sm font-semibold cursor-pointer disabled:opacity-50" disabled={busy || !username.trim() || !password}>
+        {t(busy ? "auth.busy" : "auth.login")}
+      </button>
+    </form>
+  );
+}
+
 export function AuthModal() {
   const t = useT();
   const login = useAuthStore((s) => s.login);

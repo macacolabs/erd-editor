@@ -94,7 +94,15 @@ function Versions({ diagramId }: { diagramId: number }) {
         list.map((v) => (
           <div key={v.id} className="group min-h-7 py-0.5 flex items-center gap-2 text-[12px] rounded hover:bg-surface-variant px-1" data-testid="history-row">
             <span className="material-symbols-outlined text-[15px] text-on-surface-variant shrink-0">
-              {v.reason === "manual" ? "bookmark" : v.reason === "before_restore" ? "history" : v.reason === "restore" ? "settings_backup_restore" : "schedule"}
+              {v.reason === "manual"
+                ? "bookmark"
+                : v.reason === "before_restore"
+                  ? "history"
+                  : v.reason === "restore"
+                    ? "settings_backup_restore"
+                    : v.reason === "before_mcp"
+                      ? "smart_toy"
+                      : "schedule"}
             </span>
             <span className="flex-1 min-w-0">
               <span className="block truncate text-on-surface">

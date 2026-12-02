@@ -62,7 +62,26 @@ export interface DiagramFull extends DiagramMeta {
   /** server document version (see docs/collab-protocol.md) */
   version: number;
 }
-export type VersionReason = "auto" | "manual" | "before_restore" | "restore";
+export type VersionReason = "auto" | "manual" | "before_restore" | "restore" | "before_mcp";
+export interface AppConfig {
+  publicUrl: string | null;
+  mcpUrl: string | null;
+}
+export interface ConsentView {
+  clientName: string;
+  clientHost: string;
+  registered: "dcr" | "cimd";
+  scopes: ("erd:read" | "erd:write")[];
+  user: { username: string } | null;
+}
+export interface ConnectedApp {
+  id: number;
+  clientName: string;
+  kind: "dcr" | "cimd";
+  scope: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
 export interface DiagramVersion {
   id: number;
   version: number;
@@ -165,6 +184,14 @@ export const api = {
   revokeShare: (diagramId: number, shareId: number) =>
     request<Ok>(`/api/diagrams/${diagramId}/shares/${shareId}`, json("DELETE")),
   getSharedDiagram: (token: string) => request<SharedDiagram>(`/api/shared/${encodeURIComponent(token)}`),
+  /** the editor's stop button: end Claude's editing session */
+  releaseLock: (diagramId: number) => request<{ released: boolean }>(`/api/diagrams/${diagramId}/lock/release`, json("POST")),
+  getConfig: () => request<AppConfig>("/api/config"),
+  getConsent: (requestId: string) => request<ConsentView>(`/api/oauth/request?id=${encodeURIComponent(requestId)}`),
+  answerConsent: (requestId: string, approve: boolean, scopes: string[]) =>
+    request<{ redirect: string }>("/api/oauth/approve", json("POST", { request: requestId, approve, scopes })),
+  listConnectedApps: () => request<ConnectedApp[]>("/api/oauth/grants"),
+  disconnectApp: (id: number) => request<Ok>(`/api/oauth/grants/${id}`, json("DELETE")),
 };
 
 /** Server error code → i18n key. */

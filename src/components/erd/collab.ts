@@ -21,8 +21,16 @@ export interface Participant {
   focus?: string | null;
 }
 
+/** Claude holds this diagram: the editor is read-only until the lock ends (server/edit-locks.ts) */
+export interface EditLock {
+  holder: { userId: number; username: string; clientName: string };
+  /** epoch ms */
+  expiresAt: number;
+}
+
 type ServerFrame =
-  | { type: "init"; you: Participant; participants: Participant[]; doc: unknown; version: number; applied?: string[] }
+  | { type: "init"; you: Participant; participants: Participant[]; doc: unknown; version: number; applied?: string[]; lock?: EditLock | null }
+  | { type: "lock"; lock: EditLock | null }
   | { type: "op"; opId: string; op: string; args: unknown; version: number; from: string }
   | { type: "ack"; opId: string; version: number; dup?: boolean }
   | { type: "nack"; opId: string; code: string; reason?: string }
@@ -271,6 +279,8 @@ interface CollabState {
   /** bumped when the server stored a new version of this diagram (history list refresh) */
   versionsTick: number;
   conflict: CollabConflict | null;
+  /** Claude's edit lock on this diagram, if any */
+  lock: EditLock | null;
   /** Put this user's value back (a normal edit, so it is undoable and synced). */
   keepMine: () => void;
   dismissConflict: () => void;
@@ -354,7 +364,8 @@ export const useCollabStore = create<CollabState>((set, get) => {
         else remote(() => useErdStore.getState().replaceDocRemote(shareStructure(currentDoc(), local)));
         joinedOnce = true;
         useErdStore.getState().setReadOnly(!editable);
-        set({ status: "live", participants: f.participants ?? [] });
+        useErdStore.getState().setLockReadOnly(!!f.lock);
+        set({ status: "live", participants: f.participants ?? [], lock: f.lock ?? null });
         syncCount();
         watchFocus();
         scheduleVerify();
@@ -387,6 +398,11 @@ export const useCollabStore = create<CollabState>((set, get) => {
       case "versions":
         set({ versionsTick: get().versionsTick + 1 });
         break;
+      case "lock":
+        // Claude started or stopped editing: people watch read-only meanwhile
+        useErdStore.getState().setLockReadOnly(!!f.lock);
+        set({ lock: f.lock ?? null });
+        break;
       case "error":
         if (f.code === "forbidden") {
           fatal = true;
@@ -412,6 +428,7 @@ export const useCollabStore = create<CollabState>((set, get) => {
     notice: null,
     versionsTick: 0,
     conflict: null,
+    lock: null,
     keepMine: () => {
       const c = get().conflict;
       set({ conflict: null });
@@ -445,7 +462,8 @@ export const useCollabStore = create<CollabState>((set, get) => {
       eng.pending = loadPending(diagramId).ops;
       engine = eng;
       recentEdits.clear();
-      set({ status: "connecting", diagramId, participants: [], role: null, you: null, notice: null, conflict: null });
+      set({ status: "connecting", diagramId, participants: [], role: null, you: null, notice: null, conflict: null, lock: null });
+      useErdStore.getState().setLockReadOnly(false);
       syncCount();
       // edits made while connecting are queued and rebased onto the server document on `init`
       setOpEmitter((op, args) => get().emitOp(op, args));
@@ -466,7 +484,8 @@ export const useCollabStore = create<CollabState>((set, get) => {
             setOpEmitter(null);
             // access ended (revoked link, signed out): keep the document visible but stop local edits
             useErdStore.getState().setReadOnly(fatal);
-            set({ status: fatal ? "error" : "idle", participants: [] });
+            useErdStore.getState().setLockReadOnly(false);
+            set({ status: fatal ? "error" : "idle", participants: [], lock: null });
           } else set({ status: "connecting", participants: [] });
         },
       });
@@ -485,8 +504,9 @@ export const useCollabStore = create<CollabState>((set, get) => {
       trackSocket(null);
       sock?.close();
       useErdStore.getState().setReadOnly(false);
+      useErdStore.getState().setLockReadOnly(false);
       recentEdits.clear();
-      set({ status: "idle", diagramId: null, role: null, you: null, participants: [], pendingCount: 0, version: 0, conflict: null });
+      set({ status: "idle", diagramId: null, role: null, you: null, participants: [], pendingCount: 0, version: 0, conflict: null, lock: null });
     },
     emitOp: (op, args) => {
       const role = get().role;

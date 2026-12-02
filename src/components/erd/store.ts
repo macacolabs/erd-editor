@@ -66,6 +66,8 @@ export interface ErdState extends Doc {
   readOnly: boolean;
   shareReadOnly: boolean;
   deviceReadOnly: boolean;
+  /** Claude holds the edit lock of this diagram */
+  lockReadOnly: boolean;
   past: HistoryStep[];
   future: HistoryStep[];
   lastUndo: UndoReport | null;
@@ -73,6 +75,8 @@ export interface ErdState extends Doc {
   setReadOnly: (v: boolean) => void;
   /** read-only because the screen is phone-sized (view-only mobile layout) */
   setDeviceReadOnly: (v: boolean) => void;
+  /** read-only while Claude edits the diagram */
+  setLockReadOnly: (v: boolean) => void;
   /** Replay an op received from another client (no history, no emit). */
   applyRemote: (op: string, args: readonly unknown[]) => void;
   /** Replace the document with one received from another client (no history, keeps valid selection). */
@@ -237,11 +241,13 @@ export const useErdStore = create<ErdState>((set, get) => {
     readOnly: false,
     shareReadOnly: false,
     deviceReadOnly: false,
+    lockReadOnly: false,
     past: [],
     future: [],
     lastUndo: null,
-    setReadOnly: (v) => set((s) => ({ shareReadOnly: v, readOnly: v || s.deviceReadOnly })),
-    setDeviceReadOnly: (v) => set((s) => ({ deviceReadOnly: v, readOnly: v || s.shareReadOnly })),
+    setReadOnly: (v) => set((s) => ({ shareReadOnly: v, readOnly: v || s.deviceReadOnly || s.lockReadOnly })),
+    setDeviceReadOnly: (v) => set((s) => ({ deviceReadOnly: v, readOnly: v || s.shareReadOnly || s.lockReadOnly })),
+    setLockReadOnly: (v) => set((s) => ({ lockReadOnly: v, readOnly: v || s.shareReadOnly || s.deviceReadOnly })),
     applyRemote: (op, args) =>
       set((s) => {
         const d = applyOp(docOf(s), op, Array.isArray(args) ? args : []);

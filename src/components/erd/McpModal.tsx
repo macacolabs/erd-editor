@@ -3,7 +3,7 @@
 // The endpoint shown is this origin + "/mcp".
 import { useEffect, useState } from "react";
 import { useAuthStore, useMcpStore } from "./app-stores";
-import { api, type IssuedMcpToken, type McpToken } from "./api";
+import { api, errorMessage, type ConnectedApp, type IssuedMcpToken, type McpToken } from "./api";
 import { getT, useT } from "./i18n";
 
 function mcpUrl() {
@@ -52,6 +52,8 @@ export function McpModal() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  const [connectorUrl, setConnectorUrl] = useState<string | null>(null);
+  const [apps, setApps] = useState<ConnectedApp[]>([]);
   const authed = status === "authed";
 
   useEffect(() => {
@@ -60,7 +62,24 @@ export function McpModal() {
       .listMcpTokens()
       .then(setTokens)
       .catch(() => setError(getT()("mcp.listFailed")));
+    api
+      .getConfig()
+      .then((c) => setConnectorUrl(c.mcpUrl))
+      .catch(() => setConnectorUrl(null));
+    api
+      .listConnectedApps()
+      .then(setApps)
+      .catch(() => setApps([]));
   }, [authed]);
+
+  const disconnect = async (id: number) => {
+    try {
+      await api.disconnectApp(id);
+      setApps(await api.listConnectedApps());
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
 
   const issue = async () => {
     if (busy) return;
@@ -118,6 +137,45 @@ export function McpModal() {
         </div>
         {authed ? (
           <div className="p-5 flex flex-col gap-4 overflow-y-auto custom-scrollbar">
+            <section className="flex flex-col gap-2" data-testid="mcp-web">
+              <span className="text-[11px] font-bold tracking-[0.05em] uppercase text-on-surface-variant">{t("mcp.webTitle")}</span>
+              {connectorUrl ? (
+                <>
+                  <p className="text-xs text-on-surface-variant m-0 leading-relaxed">{t("mcp.webIntro")}</p>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 min-w-0 truncate px-2 py-1.5 rounded bg-surface text-[12px] text-on-surface border border-outline-variant">{connectorUrl}</code>
+                    <button
+                      className="h-7 px-2.5 rounded text-[12px] border border-outline-variant text-on-surface hover:bg-surface-variant cursor-pointer"
+                      onClick={() => copy(connectorUrl, "web")}
+                    >
+                      {t(copied === "web" ? "common.copied" : "common.copy")}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-on-surface-variant m-0">{t("mcp.webNotConfigured")}</p>
+              )}
+              <span className="text-[11px] font-bold tracking-[0.05em] uppercase text-on-surface-variant mt-1">{t("mcp.appsTitle")}</span>
+              {apps.length === 0 ? (
+                <span className="text-xs text-outline italic">{t("mcp.appsEmpty")}</span>
+              ) : (
+                apps.map((a) => (
+                  <div key={a.id} className="flex items-center gap-2 px-3 py-1.5 rounded border border-outline-variant text-xs text-on-surface" data-testid="connected-app">
+                    <span className="material-symbols-outlined text-[14px] text-on-surface-variant">smart_toy</span>
+                    <span className="flex-1 min-w-0 truncate">{a.clientName}</span>
+                    <span className="shrink-0 text-[10px] text-outline">{t(a.scope.includes("erd:write") ? "mcp.scopeEdit" : "mcp.scopeRead")}</span>
+                    <span className="shrink-0 text-[10px] text-outline">
+                      {a.lastUsedAt ? t("mcp.lastUsed", { date: new Date(a.lastUsedAt).toLocaleString() }) : t("share.unused")}
+                    </span>
+                    <button className="shrink-0 text-[11px] text-[var(--erd-error)] hover:underline cursor-pointer" onClick={() => void disconnect(a.id)}>
+                      {t("mcp.disconnect")}
+                    </button>
+                  </div>
+                ))
+              )}
+            </section>
+            <div className="border-t border-outline-variant" />
+            <span className="text-[11px] font-bold tracking-[0.05em] uppercase text-on-surface-variant">{t("mcp.cliTitle")}</span>
             <p className="text-xs text-on-surface-variant m-0 leading-relaxed">{t("mcp.intro")}</p>
             <div className="flex items-end gap-2">
               <label className="flex flex-col gap-1 flex-1">

@@ -113,6 +113,9 @@ assert.equal(await oauth.clients.resolve("https://client.example/missing.json"),
 assert.equal((await oauth.clients.resolve(cid))?.kind, "dcr");
 assert.equal(await oauth.clients.resolve("unknown"), null);
 
+// the app learns its public address (connector URL in the MCP settings)
+assert.deepEqual((await call({}, "GET", "/api/config")).body, { publicUrl: base, mcpUrl: `${base}/mcp` });
+
 // ---- PUBLIC_URL unset ----
 {
   const saved = base;

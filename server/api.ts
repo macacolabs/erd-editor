@@ -530,6 +530,15 @@ function oauthRoutes(): [string, RegExp, Handler][] {
   return [
     [
       "GET",
+      /^\/api\/config$/,
+      async (c) => {
+        // the address people and Claude use to reach this server (null until PUBLIC_URL is set)
+        const publicUrl = c.oauth?.publicUrl() || null;
+        return { publicUrl, mcpUrl: publicUrl ? `${publicUrl}/mcp` : null };
+      },
+    ],
+    [
+      "GET",
       /^\/api\/oauth\/request$/,
       async (c) => {
         const oauth = requireOAuth(c);

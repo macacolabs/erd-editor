@@ -32,6 +32,7 @@ import { ContextMenu } from "./ContextMenu";
 import { FIT_VIEW_OPTIONS, useCanvasActions } from "./canvas-actions";
 import { confirmDeleteEntity, confirmDeleteMemo, confirmDeleteRelationship } from "./actions";
 import type { ErdFlowNode, RelationshipFlowEdge } from "./flow-types";
+import { LockBanner } from "./workbench/LockBanner";
 
 export const nodeTypes: NodeTypes = { entity: EntityNode, memo: MemoNode };
 export const edgeTypes: EdgeTypes = { relationship: RelationshipEdge };
@@ -360,6 +361,7 @@ export function Canvas() {
           />
         )}
       </ReactFlow>
+      <LockBanner />
       {!readOnly && activeSampleKey && (
         <div
           data-testid="sample-banner"
