@@ -3,12 +3,15 @@
 // documents, authorization code + PKCE (S256), refresh token rotation, revocation (RFC 7009). People sign in with
 // their ERD account and approve on the consent page (/oauth/consent). Issued tokens only work on /mcp.
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { Db } from "./db.ts";
 import type { Collab } from "./collab.ts";
 import { randomToken, sha256 } from "./auth.ts";
 import { clientIp, createLimiter } from "./rate-limit.ts";
+import type { McpAuth } from "./mcp.ts";
+import type { Scope } from "./mcp-tools.ts";
 
 export const SCOPES = ["erd:read", "erd:write"] as const;
 
@@ -220,6 +223,250 @@ export function createOAuth(deps: OAuthDeps) {
     });
   }
 
+  // ---------- authorization request → consent ----------
+
+  interface PendingRequest {
+    client: OAuthClient;
+    redirectUri: string;
+    codeChallenge: string;
+    state: string | null;
+    scopes: Scope[];
+    resource: string;
+    expiresAt: number;
+  }
+  /** consent requests waiting for the user, by random id (one process; a restart only asks to sign in again) */
+  const pending = new Map<string, PendingRequest>();
+  const prune = () => {
+    for (const [id, p] of pending) if (p.expiresAt <= now()) pending.delete(id);
+  };
+
+  const errorPage = (res: ServerResponse, message: string) => {
+    res.writeHead(400, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    res.end(
+      `<!doctype html><meta charset="utf-8"><title>Authorization error</title><body style="font-family:sans-serif;padding:2rem"><h1>Cannot connect</h1><p>${message
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")}</p></body>`,
+    );
+  };
+
+  const withParams = (uri: string, params: Record<string, string | null>) => {
+    const u = new URL(uri);
+    for (const [k, v] of Object.entries(params)) if (v !== null) u.searchParams.set(k, v);
+    return u.toString();
+  };
+
+  async function authorize(req: IncomingMessage, res: ServerResponse, base: string) {
+    const q = new URL(req.url ?? "/", "http://localhost").searchParams;
+    const clientId = q.get("client_id") ?? "";
+    const client = await resolveClient(clientId);
+    // unknown client or redirect: never redirect anywhere (open redirect)
+    if (!client) return errorPage(res, "Unknown client. Add the connector again.");
+    const redirectUri = q.get("redirect_uri") ?? (client.redirectUris.length === 1 ? client.redirectUris[0] : "");
+    if (!client.redirectUris.includes(redirectUri)) return errorPage(res, "The redirect address does not belong to this client.");
+    const state = q.get("state");
+    const back = (error: string, description: string) => {
+      res.writeHead(302, { location: withParams(redirectUri, { error, error_description: description, state, iss: base }), "cache-control": "no-store" });
+      res.end();
+    };
+    if (q.get("response_type") !== "code") return back("unsupported_response_type", "only response_type=code");
+    const challenge = q.get("code_challenge") ?? "";
+    if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge))
+      return back("invalid_request", "PKCE with code_challenge_method=S256 is required");
+    const resource = q.get("resource") ?? `${base}/mcp`;
+    if (resource !== `${base}/mcp` && resource !== base) return back("invalid_target", `resource must be ${base}/mcp`);
+    const requested = (q.get("scope") ?? SCOPES.join(" ")).split(/\s+/).filter(Boolean);
+    if (!requested.every((s) => (SCOPES as readonly string[]).includes(s))) return back("invalid_scope", `scopes: ${SCOPES.join(" ")}`);
+    const scopes = SCOPES.filter((s) => s === "erd:read" || requested.includes(s));
+    prune();
+    const id = randomToken(24);
+    pending.set(id, { client, redirectUri, codeChallenge: challenge, state, scopes, resource: `${base}/mcp`, expiresAt: now() + 10 * 60_000 });
+    res.writeHead(302, { location: `/oauth/consent?request=${encodeURIComponent(id)}`, "cache-control": "no-store" });
+    res.end();
+  }
+
+  const consent = {
+    /** what the consent page shows; null when the request is unknown or expired */
+    describe(requestId: string, user: { username: string } | null) {
+      prune();
+      const p = pending.get(requestId);
+      if (!p) return null;
+      return {
+        clientName: p.client.name,
+        clientHost: new URL(p.client.kind === "cimd" ? p.client.id : p.redirectUri).host,
+        registered: p.client.kind,
+        scopes: p.scopes,
+        user: user ? { username: user.username } : null,
+      };
+    },
+    /** the user's answer: a redirect back to the client with a code (or access_denied); throws "invalid_request" */
+    async decide(requestId: string, user: { id: number }, approve: boolean, scopes: unknown): Promise<{ redirect: string }> {
+      prune();
+      const p = pending.get(requestId);
+      if (!p) throw new Error("invalid_request");
+      const base = deps.publicUrl() ?? "";
+      if (!approve) {
+        pending.delete(requestId);
+        return { redirect: withParams(p.redirectUri, { error: "access_denied", state: p.state, iss: base }) };
+      }
+      const chosen = Array.isArray(scopes) ? scopes : [];
+      if (!chosen.every((s) => p.scopes.includes(s as Scope))) throw new Error("invalid_scope");
+      pending.delete(requestId);
+      const granted = SCOPES.filter((s) => s === "erd:read" || chosen.includes(s));
+      const [g] = await db.query<{ id: number }>(
+        `INSERT INTO oauth_grants (user_id, client_id, scope, resource) VALUES ($1, $2, $3, $4) RETURNING id`,
+        [user.id, p.client.id, granted.join(" "), p.resource],
+      );
+      const code = randomToken(32);
+      await db.query(
+        `INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, resource, scope, grant_id, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [sha256(code), p.client.id, user.id, p.redirectUri, p.codeChallenge, p.resource, granted.join(" "), g.id, new Date(now() + 60_000).toISOString()],
+      );
+      return { redirect: withParams(p.redirectUri, { code, state: p.state, iss: base }) };
+    },
+  };
+
+  // ---------- tokens ----------
+
+  const accessTtlMs = () => Math.max(1, Number(process.env.MCP_ACCESS_TTL_MIN ?? 60)) * 60_000;
+  const refreshTtlMs = () => Math.max(1, Number(process.env.MCP_REFRESH_TTL_DAYS ?? 30)) * 86400_000;
+  const revokeGrant = (grantId: number) => db.query(`UPDATE oauth_grants SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, [grantId]);
+
+  async function issue(grantId: number, scope: string) {
+    const access = `erd_at_${randomToken(32)}`;
+    const refresh = `erd_rt_${randomToken(32)}`;
+    await db.query(`INSERT INTO oauth_tokens (token_hash, grant_id, kind, expires_at) VALUES ($1, $2, 'access', $3), ($4, $2, 'refresh', $5)`, [
+      sha256(access),
+      grantId,
+      new Date(now() + accessTtlMs()).toISOString(),
+      sha256(refresh),
+      new Date(now() + refreshTtlMs()).toISOString(),
+    ]);
+    return { access_token: access, token_type: "Bearer", expires_in: Math.floor(accessTtlMs() / 1000), refresh_token: refresh, scope };
+  }
+
+  const pkceMatches = (verifier: string, challenge: string) =>
+    /^[A-Za-z0-9._~-]{43,128}$/.test(verifier) && createHash("sha256").update(verifier).digest("base64url") === challenge;
+
+  async function parseForm(req: IncomingMessage): Promise<Record<string, string>> {
+    const raw = await readBody(req);
+    if ((req.headers["content-type"] ?? "").includes("application/json")) {
+      const j = JSON.parse(raw) as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(j).map(([k, v]) => [k, String(v)]));
+    }
+    return Object.fromEntries(new URLSearchParams(raw));
+  }
+
+  /** client_id (+ client_secret for confidential clients); null when authentication fails */
+  async function authClient(f: Record<string, string>) {
+    const client = await resolveClient(f.client_id ?? "");
+    if (!client) return null;
+    if (client.secretHash && (!f.client_secret || sha256(f.client_secret) !== client.secretHash)) return null;
+    return client;
+  }
+
+  async function tokenEndpoint(req: IncomingMessage, res: ServerResponse) {
+    let f: Record<string, string>;
+    try {
+      f = await parseForm(req);
+    } catch {
+      return oauthError(res, 400, "invalid_request", "form body expected");
+    }
+    const client = await authClient(f);
+    if (!client) return oauthError(res, 401, "invalid_client");
+    const base = deps.publicUrl() ?? "";
+
+    if (f.grant_type === "authorization_code") {
+      const [c] = await db.query<{ client_id: string; redirect_uri: string; code_challenge: string; resource: string; scope: string; grant_id: number; expires_at: string; used_at: string | null }>(
+        `SELECT client_id, redirect_uri, code_challenge, resource, scope, grant_id, expires_at, used_at FROM oauth_codes WHERE code_hash = $1`,
+        [sha256(f.code ?? "")],
+      );
+      if (!c || c.client_id !== client.id) return oauthError(res, 400, "invalid_grant", "unknown code");
+      if (c.used_at) {
+        // a code presented twice may have been intercepted: end what it granted
+        await revokeGrant(c.grant_id);
+        return oauthError(res, 400, "invalid_grant", "code already used");
+      }
+      if (new Date(c.expires_at).getTime() <= now()) return oauthError(res, 400, "invalid_grant", "code expired");
+      if ((f.redirect_uri ?? c.redirect_uri) !== c.redirect_uri) return oauthError(res, 400, "invalid_grant", "redirect_uri mismatch");
+      if (!pkceMatches(f.code_verifier ?? "", c.code_challenge)) return oauthError(res, 400, "invalid_grant", "code_verifier does not match");
+      if (f.resource && f.resource !== c.resource && f.resource !== base) return oauthError(res, 400, "invalid_target");
+      const used = await db.query(`UPDATE oauth_codes SET used_at = now() WHERE code_hash = $1 AND used_at IS NULL RETURNING code_hash`, [sha256(f.code)]);
+      if (!used.length) {
+        await revokeGrant(c.grant_id);
+        return oauthError(res, 400, "invalid_grant", "code already used");
+      }
+      const [g] = await db.query<{ revoked_at: string | null }>(`SELECT revoked_at FROM oauth_grants WHERE id = $1`, [c.grant_id]);
+      if (!g || g.revoked_at) return oauthError(res, 400, "invalid_grant", "access was withdrawn");
+      return send(res, 200, await issue(c.grant_id, c.scope));
+    }
+
+    if (f.grant_type === "refresh_token") {
+      const hash = sha256(f.refresh_token ?? "");
+      const [t] = await db.query<{ grant_id: number; expires_at: string; used_at: string | null; client_id: string; scope: string; resource: string; revoked_at: string | null }>(
+        `SELECT t.grant_id, t.expires_at, t.used_at, g.client_id, g.scope, g.resource, g.revoked_at
+         FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id WHERE t.token_hash = $1 AND t.kind = 'refresh'`,
+        [hash],
+      );
+      if (!t || t.client_id !== client.id || t.revoked_at) return oauthError(res, 400, "invalid_grant");
+      if (new Date(t.expires_at).getTime() <= now()) return oauthError(res, 400, "invalid_grant", "refresh token expired");
+      if (f.resource && f.resource !== t.resource && f.resource !== base) return oauthError(res, 400, "invalid_target");
+      if (t.used_at) {
+        // a retry right after a lost response is fine; a late replay means the token leaked
+        if (now() - new Date(t.used_at).getTime() <= 30_000) return send(res, 200, await issue(t.grant_id, t.scope));
+        await revokeGrant(t.grant_id);
+        return oauthError(res, 400, "invalid_grant", "refresh token reused");
+      }
+      await db.query(`UPDATE oauth_tokens SET used_at = $2 WHERE token_hash = $1 AND used_at IS NULL`, [hash, new Date(now()).toISOString()]);
+      return send(res, 200, await issue(t.grant_id, t.scope));
+    }
+    return oauthError(res, 400, "unsupported_grant_type");
+  }
+
+  async function revokeEndpoint(req: IncomingMessage, res: ServerResponse) {
+    let f: Record<string, string> = {};
+    try {
+      f = await parseForm(req);
+    } catch {
+      // RFC 7009: answer 200 regardless
+    }
+    const [t] = await db.query<{ grant_id: number }>(`SELECT grant_id FROM oauth_tokens WHERE token_hash = $1`, [sha256(f.token ?? "")]);
+    if (t) await revokeGrant(t.grant_id);
+    send(res, 200, {});
+  }
+
+  /** /mcp: an unexpired access token of a live grant issued for this server's resource */
+  async function authenticate(bearer: string): Promise<McpAuth | null> {
+    if (!bearer.startsWith("erd_at_")) return null;
+    const base = deps.publicUrl();
+    if (!base) return null;
+    const [t] = await db.query<{ grant_id: number; expires_at: string; scope: string; resource: string; revoked_at: string | null; user_id: number; username: string; client_name: string; last_used_at: string | null }>(
+      `SELECT t.grant_id, t.expires_at, g.scope, g.resource, g.revoked_at, u.id AS user_id, u.username, c.name AS client_name, g.last_used_at
+       FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id JOIN users u ON u.id = g.user_id JOIN oauth_clients c ON c.id = g.client_id
+       WHERE t.token_hash = $1 AND t.kind = 'access'`,
+      [sha256(bearer)],
+    );
+    if (!t || t.revoked_at || new Date(t.expires_at).getTime() <= now() || t.resource !== `${base}/mcp`) return null;
+    if (!t.last_used_at || now() - new Date(t.last_used_at).getTime() > 60_000)
+      await db.query(`UPDATE oauth_grants SET last_used_at = $2 WHERE id = $1`, [t.grant_id, new Date(now()).toISOString()]);
+    const scopes = new Set(t.scope.split(" ").filter((s): s is Scope => (SCOPES as readonly string[]).includes(s)));
+    return { user: { id: t.user_id, username: t.username }, scopes, clientName: t.client_name };
+  }
+
+  const grants = {
+    list: (userId: number) =>
+      db.query(
+        `SELECT g.id, c.name AS "clientName", c.kind, g.scope, g.created_at AS "createdAt", g.last_used_at AS "lastUsedAt"
+         FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id
+         WHERE g.user_id = $1 AND g.revoked_at IS NULL ORDER BY g.created_at DESC`,
+        [userId],
+      ),
+    async revoke(userId: number, grantId: number) {
+      const rows = await db.query(`UPDATE oauth_grants SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL RETURNING id`, [grantId, userId]);
+      return rows.length > 0;
+    },
+  };
+
   /** Handles /.well-known/oauth-* and /oauth/* (except the consent page, served by Next). */
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
@@ -244,6 +491,9 @@ export function createOAuth(deps: OAuthDeps) {
     if (path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp") send(res, 200, m.resource);
     else if (path === "/.well-known/oauth-authorization-server") send(res, 200, m.server);
     else if (path === "/oauth/register" && req.method === "POST") await register(req, res);
+    else if (path === "/oauth/authorize" && req.method === "GET") await authorize(req, res, base);
+    else if (path === "/oauth/token" && req.method === "POST") await tokenEndpoint(req, res);
+    else if (path === "/oauth/revoke" && req.method === "POST") await revokeEndpoint(req, res);
     else if (isWellKnown) send(res, 404, { error: "not_found" });
     else send(res, 405, { error: "method_not_allowed" });
     return true;
@@ -251,6 +501,10 @@ export function createOAuth(deps: OAuthDeps) {
 
   return {
     handle,
+    authenticate,
+    consent,
+    grants,
+    publicUrl: deps.publicUrl,
     clients: { resolve: resolveClient },
   };
 }

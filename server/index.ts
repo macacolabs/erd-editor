@@ -32,9 +32,18 @@ const locks = createEditLocks({
 const collab = createCollab(db, log, { onSaved: (id, version, data) => history.autoCheckpoint(id, version, data), locks });
 notifyVersions = (id) => collab.notify(id, { type: "versions" });
 notifyLock = (id, lock) => collab.notify(id, { type: "lock", lock });
-const api = createApi(db, collab, log, history, locks);
 const oauth = createOAuth({ db, collab, publicUrl: publicUrlFromEnv });
-const mcp = createMcpHandler({ db, collab, history, locks, authenticate: staticTokenAuth(db), publicUrl: publicUrlFromEnv });
+const api = createApi(db, collab, log, history, locks, oauth);
+const staticTokens = staticTokenAuth(db);
+// claude.ai connectors bring OAuth access tokens; Claude Code / Desktop may use a static token from the settings
+const mcp = createMcpHandler({
+  db,
+  collab,
+  history,
+  locks,
+  authenticate: async (bearer) => (await oauth.authenticate(bearer)) ?? (await staticTokens(bearer)),
+  publicUrl: publicUrlFromEnv,
+});
 if (!publicUrlFromEnv()) log("PUBLIC_URL is not set: /mcp and OAuth answer 503 until it is");
 // trash retention: once at start, then daily
 void history.purgeTrash().catch((e: Error) => log(`trash purge failed: ${e.message}`));

@@ -12,7 +12,7 @@ const { createEditLocks } = await import(`${root}/server/edit-locks.ts`);
 const { createMcpHandler, staticTokenAuth } = await import(`${root}/server/mcp.ts`);
 const { createOAuth, isPublicAddress } = await import(`${root}/server/oauth.ts`);
 
-const clock = Date.now();
+let clock = Date.now();
 const db = await openDb();
 const history = createHistory(db);
 const locks = createEditLocks({ ttlMs: 120_000 });
@@ -121,10 +121,170 @@ assert.equal(await oauth.clients.resolve("unknown"), null);
   base = saved;
 }
 
-/*__TASK5__*/
+// ---- authorization code flow ----
+const alice: { cookie?: string } = {};
+await call(alice, "POST", "/api/auth/register", { username: "alice1", password: "secret11" });
+await call(alice, "POST", "/api/diagrams", { name: "d", data: { version: "1.0", entities: [], relationships: [], memos: [] } });
+const b64url = (b: Buffer) => b.toString("base64url");
+const pkce = () => {
+  const verifier = b64url(randomBytes(32));
+  return { verifier, challenge: b64url(createHash("sha256").update(verifier).digest()) };
+};
+const authorizeUrl = (challenge: string, o: Record<string, string> = {}) =>
+  `${base}/oauth/authorize?${new URLSearchParams({
+    response_type: "code",
+    client_id: cid,
+    redirect_uri: CB,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state: "s1",
+    scope: "erd:read erd:write",
+    resource: `${base}/mcp`,
+    ...o,
+  })}`;
+const token = async (form: Record<string, string>) => {
+  const res = await fetch(`${base}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(form) });
+  return { status: res.status, body: await res.json(), cache: res.headers.get("cache-control") };
+};
+/** authorize → consent (approve with `scopes`) → code */
+async function authorizeAndApprove(challenge: string, scopes: string[], approve = true) {
+  const go = await fetch(authorizeUrl(challenge), { redirect: "manual" });
+  assert.equal(go.status, 302);
+  const consent = new URL(go.headers.get("location")!, base);
+  assert.equal(consent.pathname, "/oauth/consent");
+  const rid = consent.searchParams.get("request")!;
+  const ok = await call(alice, "POST", "/api/oauth/approve", { request: rid, approve, scopes }, { origin: base });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  return new URL(ok.body.redirect);
+}
+const mcpCall = (accessToken: string, name: string, args: unknown) =>
+  fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+
+// a bad client or redirect never redirects (Review Focus 4)
+const p1 = pkce();
+for (const bad of [{ redirect_uri: "https://evil.example/cb" }, { client_id: "nobody" }]) {
+  const r = await fetch(authorizeUrl(p1.challenge, bad), { redirect: "manual" });
+  assert.equal(r.status, 400);
+  assert.equal(r.headers.get("location"), null);
+}
+// other problems go back to the client
+const plain = await fetch(authorizeUrl(p1.challenge, { code_challenge_method: "plain" }), { redirect: "manual" });
+assert.match(plain.headers.get("location") ?? "", /^https:\/\/claude\.ai\/api\/mcp\/auth_callback\?error=invalid_request.*state=s1/);
+assert.match((await fetch(authorizeUrl(p1.challenge, { resource: "https://other.example/mcp" }), { redirect: "manual" })).headers.get("location") ?? "", /error=invalid_target/);
+assert.match((await fetch(authorizeUrl(p1.challenge, { scope: "admin" }), { redirect: "manual" })).headers.get("location") ?? "", /error=invalid_scope/);
+
+// consent page data; approving needs the app's own origin and a session
+const go = await fetch(authorizeUrl(p1.challenge), { redirect: "manual" });
+const rid = new URL(go.headers.get("location")!, base).searchParams.get("request")!;
+const view = await call(alice, "GET", `/api/oauth/request?id=${encodeURIComponent(rid)}`);
+assert.equal(view.body.clientName, "Claude");
+assert.equal(view.body.clientHost, "claude.ai");
+assert.equal(view.body.registered, "dcr");
+assert.deepEqual(view.body.scopes, ["erd:read", "erd:write"]);
+assert.equal(view.body.user.username, "alice1");
+assert.equal((await call({}, "POST", "/api/oauth/approve", { request: rid, approve: true, scopes: ["erd:read"] }, { origin: base })).status, 401);
+assert.equal((await call(alice, "POST", "/api/oauth/approve", { request: rid, approve: true, scopes: ["erd:read"] }, { origin: "https://evil.example" })).status, 403);
+assert.equal((await call(alice, "POST", "/api/oauth/approve", { request: rid, approve: true, scopes: ["erd:read", "admin"] }, { origin: base })).status, 400);
+const approved = await call(alice, "POST", "/api/oauth/approve", { request: rid, approve: true, scopes: ["erd:read"] }, { origin: base });
+const cb1 = new URL(approved.body.redirect);
+assert.equal(cb1.origin + cb1.pathname, CB);
+assert.equal(cb1.searchParams.get("state"), "s1");
+assert.equal(cb1.searchParams.get("iss"), base);
+const code1 = cb1.searchParams.get("code")!;
+assert.equal((await call(alice, "POST", "/api/oauth/approve", { request: rid, approve: true, scopes: ["erd:read"] }, { origin: base })).status, 400, "a request is used once");
+
+// code exchange
+assert.equal((await token({ grant_type: "authorization_code", code: code1, code_verifier: "wrong", client_id: cid, redirect_uri: CB })).body.error, "invalid_grant");
+assert.equal((await token({ grant_type: "authorization_code", code: code1, code_verifier: p1.verifier, client_id: cid, redirect_uri: "https://claude.ai/other" })).body.error, "invalid_grant");
+const t1 = await token({ grant_type: "authorization_code", code: code1, code_verifier: p1.verifier, client_id: cid, redirect_uri: CB, resource: `${base}/mcp` });
+assert.equal(t1.status, 200, JSON.stringify(t1.body));
+assert.equal(t1.body.token_type, "Bearer");
+assert.equal(t1.body.scope, "erd:read", "narrowed on the consent screen");
+assert.equal(t1.cache, "no-store");
+assert.ok(t1.body.refresh_token && t1.body.expires_in > 0);
+// read-only connection: reads work, writes are refused
+const listed = await (await mcpCall(t1.body.access_token, "list_diagrams", {})).json();
+assert.equal(listed.result.isError ?? false, false);
+const denied = await (await mcpCall(t1.body.access_token, "start_editing", { diagram_id: 1 })).json();
+assert.match(denied.result.content[0].text, /read-only/);
+// the same code twice: refused, and the grant it made is revoked
+assert.equal((await token({ grant_type: "authorization_code", code: code1, code_verifier: p1.verifier, client_id: cid, redirect_uri: CB })).body.error, "invalid_grant");
+assert.equal((await mcpCall(t1.body.access_token, "list_diagrams", {})).status, 401, "code reuse revokes the grant");
+
+// refresh rotation (Review Focus 2)
+const p2 = pkce();
+const code2 = (await authorizeAndApprove(p2.challenge, ["erd:read", "erd:write"])).searchParams.get("code")!;
+const t2 = (await token({ grant_type: "authorization_code", code: code2, code_verifier: p2.verifier, client_id: cid, redirect_uri: CB })).body;
+assert.equal(t2.scope, "erd:read erd:write");
+const r1 = (await token({ grant_type: "refresh_token", refresh_token: t2.refresh_token, client_id: cid })).body;
+assert.ok(r1.access_token && r1.refresh_token !== t2.refresh_token, "rotated");
+const graceReplay = await token({ grant_type: "refresh_token", refresh_token: t2.refresh_token, client_id: cid });
+assert.equal(graceReplay.status, 200, "a retry within 30 s still works");
+clock += 31_000;
+const stolen = await token({ grant_type: "refresh_token", refresh_token: t2.refresh_token, client_id: cid });
+assert.equal(stolen.body.error, "invalid_grant");
+assert.equal((await token({ grant_type: "refresh_token", refresh_token: r1.refresh_token, client_id: cid })).body.error, "invalid_grant", "the whole grant is revoked");
+assert.equal((await mcpCall(r1.access_token, "list_diagrams", {})).status, 401);
+// expiry
+const p3 = pkce();
+const code3 = (await authorizeAndApprove(p3.challenge, ["erd:read"])).searchParams.get("code")!;
+clock += 61_000;
+assert.equal((await token({ grant_type: "authorization_code", code: code3, code_verifier: p3.verifier, client_id: cid, redirect_uri: CB })).body.error, "invalid_grant", "codes live 60 s");
+const p4 = pkce();
+const code4 = (await authorizeAndApprove(p4.challenge, ["erd:read"])).searchParams.get("code")!;
+const t4 = (await token({ grant_type: "authorization_code", code: code4, code_verifier: p4.verifier, client_id: cid, redirect_uri: CB })).body;
+assert.equal((await mcpCall(t4.access_token, "list_diagrams", {})).status, 200);
+clock += 61 * 60_000;
+assert.equal((await mcpCall(t4.access_token, "list_diagrams", {})).status, 401, "access tokens expire");
+const t4r = (await token({ grant_type: "refresh_token", refresh_token: t4.refresh_token, client_id: cid })).body;
+assert.equal((await mcpCall(t4r.access_token, "list_diagrams", {})).status, 200, "refresh brings it back");
+// denying
+const p5 = pkce();
+const denyCb = await authorizeAndApprove(p5.challenge, ["erd:read"], false);
+assert.equal(denyCb.searchParams.get("error"), "access_denied");
+// a confidential client must send its secret
+const conf = confidential.body;
+const p6 = pkce();
+const go6 = await fetch(authorizeUrl(p6.challenge, { client_id: conf.client_id }), { redirect: "manual" });
+const rid6 = new URL(go6.headers.get("location")!, base).searchParams.get("request")!;
+const code6 = new URL((await call(alice, "POST", "/api/oauth/approve", { request: rid6, approve: true, scopes: ["erd:read"] }, { origin: base })).body.redirect).searchParams.get("code")!;
+assert.equal((await token({ grant_type: "authorization_code", code: code6, code_verifier: p6.verifier, client_id: conf.client_id, redirect_uri: CB })).body.error, "invalid_client");
+assert.equal((await token({ grant_type: "authorization_code", code: code6, code_verifier: p6.verifier, client_id: conf.client_id, client_secret: conf.client_secret, redirect_uri: CB })).status, 200);
+// connected apps: list and disconnect; revocation endpoint
+const grants = (await call(alice, "GET", "/api/oauth/grants")).body;
+assert.ok(grants.some((g: { clientName: string; scope: string }) => g.clientName === "Claude" && g.scope === "erd:read"));
+const g4 = grants.find((g: { id: number }) => g.id);
+assert.equal((await call({}, "GET", "/api/oauth/grants")).status, 401);
+assert.equal((await call(alice, "DELETE", `/api/oauth/grants/${g4.id}`)).status, 200);
+assert.equal((await call(alice, "DELETE", `/api/oauth/grants/${g4.id}`)).status, 404);
+const p7 = pkce();
+const code7 = (await authorizeAndApprove(p7.challenge, ["erd:read"])).searchParams.get("code")!;
+const t7 = (await token({ grant_type: "authorization_code", code: code7, code_verifier: p7.verifier, client_id: cid, redirect_uri: CB })).body;
+const rv = await fetch(`${base}/oauth/revoke`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: t7.refresh_token, client_id: cid }) });
+assert.equal(rv.status, 200);
+assert.equal((await mcpCall(t7.access_token, "list_diagrams", {})).status, 401, "revoking either token ends the grant");
+assert.equal((await fetch(`${base}/oauth/revoke`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: "unknown" }) })).status, 200);
+// a token minted for another resource is refused (Review Focus 1)
+{
+  const [u] = await db.query<{ id: number }>(`SELECT id FROM users WHERE username = 'alice1'`);
+  const [g] = await db.query<{ id: number }>(
+    `INSERT INTO oauth_grants (user_id, client_id, scope, resource) VALUES ($1, $2, 'erd:read', 'https://other.example/mcp') RETURNING id`,
+    [u.id, cid],
+  );
+  const raw = "erd_at_foreign";
+  await db.query(`INSERT INTO oauth_tokens (token_hash, grant_id, kind, expires_at) VALUES ($1, $2, 'access', $3)`, [
+    createHash("sha256").update(raw).digest("hex"),
+    g.id,
+    new Date(clock + 3600_000).toISOString(),
+  ]);
+  assert.equal((await mcpCall(raw, "list_diagrams", {})).status, 401);
+}
 
 await collab.shutdown();
 server.close();
 await db.close();
 console.log("oauth ok");
-void createHash; void randomBytes; void call;

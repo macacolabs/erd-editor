@@ -2,6 +2,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Db, Query } from "./db.ts";
 import type { EditLocks } from "./edit-locks.ts";
+import type { OAuth } from "./oauth.ts";
 import {
   createSession,
   destroySession,
@@ -52,6 +53,7 @@ interface Ctx {
   collab: Collab;
   history: History;
   locks: EditLocks | null;
+  oauth: OAuth | null;
   params: string[];
   body: () => Promise<Record<string, unknown>>;
   user: () => Promise<User>;
@@ -514,7 +516,66 @@ const routes: [string, RegExp, Handler][] = [
     },
   ],
   ...workspaceRoutes(),
+  ...oauthRoutes(),
 ];
+
+// ---------------- OAuth consent and connected apps (the authorization server itself is server/oauth.ts) ----------------
+
+function requireOAuth(c: Ctx) {
+  if (!c.oauth) throw new HttpError(404, "not_found");
+  return c.oauth;
+}
+
+function oauthRoutes(): [string, RegExp, Handler][] {
+  return [
+    [
+      "GET",
+      /^\/api\/oauth\/request$/,
+      async (c) => {
+        const oauth = requireOAuth(c);
+        const user = await c.user().catch(() => null);
+        const view = oauth.consent.describe(queryParam(c, "id") ?? "", user);
+        if (!view) throw new HttpError(404, "not_found");
+        return view;
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/oauth\/approve$/,
+      async (c) => {
+        const oauth = requireOAuth(c);
+        const user = await c.user();
+        // only the consent page of this app may answer (no cross-site form posts)
+        if (!c.req.headers.origin || c.req.headers.origin !== oauth.publicUrl()) throw new HttpError(403, "forbidden");
+        const b = await c.body();
+        try {
+          return await oauth.consent.decide(String(b.request ?? ""), user, b.approve === true, b.scopes);
+        } catch (e) {
+          const code = (e as Error).message;
+          if (code === "invalid_request" || code === "invalid_scope") throw new HttpError(400, code);
+          throw e;
+        }
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/oauth\/grants$/,
+      async (c) => {
+        const oauth = requireOAuth(c);
+        return oauth.grants.list((await c.user()).id);
+      },
+    ],
+    [
+      "DELETE",
+      /^\/api\/oauth\/grants\/([^/]+)$/,
+      async (c) => {
+        const oauth = requireOAuth(c);
+        if (!(await oauth.grants.revoke((await c.user()).id, intParam(c.params[0])))) throw new HttpError(404, "not_found");
+        return { ok: true };
+      },
+    ],
+  ];
+}
 
 // ---------------- workspaces ----------------
 
@@ -712,6 +773,7 @@ export function createApi(
   log: (msg: string) => void = () => {},
   history: History = createHistory(db),
   locks: EditLocks | null = null,
+  oauth: OAuth | null = null,
 ) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -731,6 +793,7 @@ export function createApi(
       collab,
       history,
       locks,
+      oauth,
       params,
       body: () => readBody(req),
       user: async () => {
