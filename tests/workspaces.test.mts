@@ -71,6 +71,77 @@ assert.deepEqual(await diagramAccess(db, aliceId, aliceDiagram), { workspaceId: 
 assert.equal(await diagramAccess(db, aliceId, aliceDiagram, { trashed: true }), null);
 assert.equal(await diagramAccess(db, bobId, aliceDiagram), null);
 
+// ---- teams and members ----
+const carol: Jar = {};
+const carolId = (await call(carol, "POST", "/api/auth/register", { username: "carol1", password: "secret33" })).body.id as number;
+const team = (await call(alice, "POST", "/api/workspaces", { name: "결제팀" })).body;
+assert.equal(team.kind, "team");
+assert.equal(team.role, "admin");
+assert.equal((await call(alice, "POST", "/api/workspaces", { name: "  " })).body.error, "invalid_input");
+assert.equal((await call(alice, "POST", `/api/workspaces/${team.id}/members`, { username: "nobody" })).body.error, "user_not_found");
+assert.equal((await call(alice, "POST", `/api/workspaces/${team.id}/members`, { username: "BOB1" })).status, 200, "username is case-insensitive");
+assert.equal((await call(alice, "POST", `/api/workspaces/${team.id}/members`, { username: "bob1" })).body.error, "already_member");
+assert.equal(await workspaceRole(db, bobId, team.id), "member");
+assert.equal((await call(bob, "PATCH", `/api/workspaces/${team.id}`, { name: "x" })).status, 403, "member cannot rename");
+assert.equal((await call(bob, "POST", `/api/workspaces/${team.id}/members`, { username: "carol1" })).status, 403, "member cannot add");
+assert.equal((await call(carol, "GET", `/api/workspaces/${team.id}/members`)).status, 404, "outsider sees nothing");
+assert.equal((await call(carol, "PATCH", `/api/workspaces/${team.id}`, { name: "x" })).status, 404);
+const members = (await call(bob, "GET", `/api/workspaces/${team.id}/members`)).body;
+assert.deepEqual(members.map((m: { username: string; role: string }) => [m.username, m.role]).sort(), [["alice1", "admin"], ["bob1", "member"]]);
+assert.equal((await call(alice, "PATCH", `/api/workspaces/${team.id}`, { name: "결제 개발팀" })).body.name, "결제 개발팀");
+// the last admin is protected
+assert.equal((await call(alice, "PATCH", `/api/workspaces/${team.id}/members/${aliceId}`, { role: "member" })).body.error, "last_admin");
+assert.equal((await call(alice, "DELETE", `/api/workspaces/${team.id}/members/${aliceId}`)).body.error, "last_admin");
+assert.equal((await call(alice, "PATCH", `/api/workspaces/${team.id}/members/${bobId}`, { role: "boss" })).body.error, "invalid_input");
+// promote bob; now alice may step down, and bob may not remove the last admin (himself) after that
+assert.equal((await call(alice, "PATCH", `/api/workspaces/${team.id}/members/${bobId}`, { role: "admin" })).status, 200);
+assert.equal((await call(alice, "PATCH", `/api/workspaces/${team.id}/members/${aliceId}`, { role: "member" })).status, 200);
+assert.equal((await call(bob, "DELETE", `/api/workspaces/${team.id}/members/${bobId}`)).body.error, "last_admin");
+assert.equal((await call(bob, "PATCH", `/api/workspaces/${team.id}/members/${aliceId}`, { role: "admin" })).status, 200);
+// a member leaves; an outsider cannot remove anyone
+assert.equal((await call(carol, "DELETE", `/api/workspaces/${team.id}/members/${bobId}`)).status, 404);
+assert.equal((await call(bob, "PATCH", `/api/workspaces/${team.id}/members/${bobId}`, { role: "member" })).status, 200);
+assert.equal((await call(bob, "DELETE", `/api/workspaces/${team.id}/members/${bobId}`)).status, 200, "member leaves");
+assert.equal(await workspaceRole(db, bobId, team.id), null);
+assert.equal((await call(alice, "DELETE", `/api/workspaces/${team.id}/members/${carolId}`)).body.error, "not_found");
+// personal workspaces are closed
+assert.equal((await call(alice, "POST", `/api/workspaces/${alicePersonal}/members`, { username: "bob1" })).body.error, "personal_workspace");
+assert.equal((await call(alice, "PATCH", `/api/workspaces/${alicePersonal}`, { name: "x" })).body.error, "personal_workspace");
+assert.equal((await call(alice, "DELETE", `/api/workspaces/${alicePersonal}`)).body.error, "personal_workspace");
+assert.equal((await call(alice, "DELETE", `/api/workspaces/${alicePersonal}/members/${aliceId}`)).body.error, "personal_workspace");
+// list: personal first, with counts
+const wsList = (await call(alice, "GET", "/api/workspaces")).body;
+assert.equal(wsList[0].kind, "personal");
+assert.equal(wsList[0].diagramCount, 1);
+assert.deepEqual(
+  wsList.map((w: { name: string; role: string; memberCount: number }) => [w.name, w.role, w.memberCount]),
+  [["alice1", "admin", 1], ["결제 개발팀", "admin", 1]],
+);
+// deleting an empty team works; a non-admin cannot
+const spare = (await call(alice, "POST", "/api/workspaces", { name: "임시" })).body;
+await call(alice, "POST", `/api/workspaces/${spare.id}/members`, { username: "bob1" });
+assert.equal((await call(bob, "DELETE", `/api/workspaces/${spare.id}`)).status, 403);
+assert.equal((await call(alice, "DELETE", `/api/workspaces/${spare.id}`)).status, 200);
+assert.equal((await call(alice, "GET", `/api/workspaces/${spare.id}/members`)).status, 404);
+// two admins removing each other at the same time: at least one admin survives
+await call(alice, "POST", `/api/workspaces/${team.id}/members`, { username: "bob1", role: "admin" });
+await Promise.all([
+  call(alice, "DELETE", `/api/workspaces/${team.id}/members/${bobId}`),
+  call(bob, "DELETE", `/api/workspaces/${team.id}/members/${aliceId}`),
+]);
+assert.ok(
+  (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM workspace_members WHERE workspace_id = $1 AND role = 'admin'`, [team.id]))[0].n >= 1,
+);
+// restore: alice admin, bob member
+if ((await workspaceRole(db, aliceId, team.id)) === null) {
+  await call(bob, "POST", `/api/workspaces/${team.id}/members`, { username: "alice1", role: "admin" });
+  await call(alice, "DELETE", `/api/workspaces/${team.id}/members/${bobId}`);
+}
+if ((await workspaceRole(db, bobId, team.id)) === null) await call(alice, "POST", `/api/workspaces/${team.id}/members`, { username: "bob1" });
+else await call(alice, "PATCH", `/api/workspaces/${team.id}/members/${bobId}`, { role: "member" });
+assert.equal(await workspaceRole(db, aliceId, team.id), "admin");
+assert.equal(await workspaceRole(db, bobId, team.id), "member");
+
 // ---- end ----
 await collab.shutdown();
 server.close();

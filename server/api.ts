@@ -1,6 +1,6 @@
 // REST endpoints under /api (docs/collab-protocol.md).
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Db } from "./db.ts";
+import type { Db, Query } from "./db.ts";
 import {
   createSession,
   destroySession,
@@ -14,7 +14,7 @@ import {
   verifyPassword,
   type User,
 } from "./auth.ts";
-import { activeShare, createPersonalWorkspace, personalWorkspaceId } from "./access.ts";
+import { activeShare, createPersonalWorkspace, personalWorkspaceId, type WsRole } from "./access.ts";
 import { VersionConflict, type Collab } from "./collab.ts";
 import { createHistory, type History } from "./history.ts";
 import { clientIp, createLimiter } from "./rate-limit.ts";
@@ -464,7 +464,176 @@ const routes: [string, RegExp, Handler][] = [
       return { ok: true };
     },
   ],
+  ...workspaceRoutes(),
 ];
+
+// ---------------- workspaces ----------------
+
+const WS_ROLES: readonly WsRole[] = ["admin", "member"];
+const wsRole = (v: unknown, fallback?: WsRole): WsRole => {
+  if (v === undefined && fallback) return fallback;
+  if (typeof v === "string" && (WS_ROLES as readonly string[]).includes(v)) return v as WsRole;
+  throw new HttpError(400, "invalid_input");
+};
+
+/** A workspace the signed-in user belongs to (404 otherwise); `admin` also requires that role (403). */
+async function requireWorkspace(c: Ctx, idParam: string, need: WsRole | "any" = "any") {
+  const user = await c.user();
+  const id = intParam(idParam);
+  const [w] = await c.db.query<{ kind: "personal" | "team"; role: WsRole }>(
+    `SELECT w.kind, m.role FROM workspaces w JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = $2 WHERE w.id = $1`,
+    [id, user.id],
+  );
+  if (!w) throw new HttpError(404, "not_found");
+  if (need === "admin" && w.role !== "admin") throw new HttpError(403, "forbidden");
+  return { user, id, kind: w.kind, role: w.role };
+}
+
+/** Teams only: personal workspaces have no members to manage and cannot be renamed or deleted. */
+async function requireTeam(c: Ctx, idParam: string, need: WsRole | "any" = "any") {
+  const w = await requireWorkspace(c, idParam, "any");
+  if (w.kind === "personal") throw new HttpError(400, "personal_workspace");
+  if (need === "admin" && w.role !== "admin") throw new HttpError(403, "forbidden");
+  return w;
+}
+
+const WS_LIST = `SELECT w.id, w.kind, w.name, m.role,
+    (SELECT count(*)::int FROM workspace_members x WHERE x.workspace_id = w.id) AS "memberCount",
+    (SELECT count(*)::int FROM diagrams d WHERE d.workspace_id = w.id AND d.deleted_at IS NULL) AS "diagramCount"
+  FROM workspaces w JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = $1`;
+const MEMBER_COLS = `m.user_id AS "userId", u.username, m.role, m.added_at AS "addedAt"`;
+
+/**
+ * Within a transaction: lock the team's admin rows and refuse when `userId` is the only admin
+ * (so concurrent demotions or removals can never leave a team without one).
+ */
+async function guardLastAdmin(q: Query, workspaceId: number, userId: number) {
+  const admins = await q<{ user_id: number }>(
+    `SELECT user_id FROM workspace_members WHERE workspace_id = $1 AND role = 'admin' FOR UPDATE`,
+    [workspaceId],
+  );
+  if (admins.length === 1 && admins[0].user_id === userId) throw new HttpError(409, "last_admin");
+}
+
+function workspaceRoutes(): [string, RegExp, Handler][] {
+  return [
+    [
+      "GET",
+      /^\/api\/workspaces$/,
+      async (c) => {
+        const user = await c.user();
+        return c.db.query(`${WS_LIST} ORDER BY (w.kind = 'personal') DESC, lower(w.name), w.id`, [user.id]);
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/workspaces$/,
+      async (c) => {
+        const user = await c.user();
+        const name = str((await c.body()).name, 100);
+        if (!name) throw new HttpError(400, "invalid_input");
+        const id = await c.db.transaction(async (q) => {
+          const [w] = await q<{ id: number }>(`INSERT INTO workspaces (kind, name, created_by) VALUES ('team', $1, $2) RETURNING id`, [name, user.id]);
+          await q(`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'admin')`, [w.id, user.id]);
+          return w.id;
+        });
+        const [row] = await c.db.query(`${WS_LIST} WHERE w.id = $2`, [user.id, id]);
+        return row;
+      },
+    ],
+    [
+      "PATCH",
+      /^\/api\/workspaces\/([^/]+)$/,
+      async (c) => {
+        const w = await requireTeam(c, c.params[0], "admin");
+        const name = str((await c.body()).name, 100);
+        if (!name) throw new HttpError(400, "invalid_input");
+        const [row] = await c.db.query(`UPDATE workspaces SET name = $2 WHERE id = $1 RETURNING id, name`, [w.id, name]);
+        return row;
+      },
+    ],
+    [
+      "DELETE",
+      /^\/api\/workspaces\/([^/]+)$/,
+      async (c) => {
+        const w = await requireTeam(c, c.params[0], "admin");
+        // diagrams in the trash count too: they would otherwise be lost with the team
+        const left = await c.db.query(`SELECT 1 FROM diagrams WHERE workspace_id = $1 LIMIT 1`, [w.id]);
+        if (left.length) throw new HttpError(409, "not_empty");
+        await c.db.query(`DELETE FROM workspaces WHERE id = $1`, [w.id]);
+        return { ok: true };
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/workspaces\/([^/]+)\/members$/,
+      async (c) => {
+        const w = await requireWorkspace(c, c.params[0]);
+        return c.db.query(
+          `SELECT ${MEMBER_COLS} FROM workspace_members m JOIN users u ON u.id = m.user_id
+           WHERE m.workspace_id = $1 ORDER BY (m.role = 'admin') DESC, lower(u.username)`,
+          [w.id],
+        );
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/workspaces\/([^/]+)\/members$/,
+      async (c) => {
+        const w = await requireTeam(c, c.params[0], "admin");
+        const b = await c.body();
+        const username = str(b.username, 100);
+        const role = wsRole(b.role, "member");
+        if (!username) throw new HttpError(400, "invalid_input");
+        const [u] = await c.db.query<{ id: number }>(`SELECT id FROM users WHERE lower(username) = lower($1)`, [username]);
+        if (!u) throw new HttpError(404, "user_not_found");
+        const added = await c.db.query(
+          `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING user_id`,
+          [w.id, u.id, role],
+        );
+        if (!added.length) throw new HttpError(409, "already_member");
+        const [row] = await c.db.query(
+          `SELECT ${MEMBER_COLS} FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 AND m.user_id = $2`,
+          [w.id, u.id],
+        );
+        return row;
+      },
+    ],
+    [
+      "PATCH",
+      /^\/api\/workspaces\/([^/]+)\/members\/([^/]+)$/,
+      async (c) => {
+        const w = await requireTeam(c, c.params[0], "admin");
+        const target = intParam(c.params[1]);
+        const role = wsRole((await c.body()).role);
+        await c.db.transaction(async (q) => {
+          if (role === "member") await guardLastAdmin(q, w.id, target);
+          const rows = await q(`UPDATE workspace_members SET role = $3 WHERE workspace_id = $1 AND user_id = $2 RETURNING user_id`, [w.id, target, role]);
+          if (!rows.length) throw new HttpError(404, "not_found");
+        });
+        return { ok: true };
+      },
+    ],
+    [
+      "DELETE",
+      /^\/api\/workspaces\/([^/]+)\/members\/([^/]+)$/,
+      async (c) => {
+        const target = intParam(c.params[1]);
+        const w = await requireTeam(c, c.params[0]);
+        // anyone may leave; removing someone else takes an admin
+        if (target !== w.user.id && w.role !== "admin") throw new HttpError(403, "forbidden");
+        await c.db.transaction(async (q) => {
+          await guardLastAdmin(q, w.id, target);
+          const rows = await q(`DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 RETURNING user_id`, [w.id, target]);
+          if (!rows.length) throw new HttpError(404, "not_found");
+        });
+        // open editors of the removed member lose access now, not at the next periodic check
+        await c.collab.revalidate();
+        return { ok: true };
+      },
+    ],
+  ];
+}
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.statusCode = status;
