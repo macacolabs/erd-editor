@@ -128,7 +128,6 @@ const DIAGRAM_META = `id, name, created_at, updated_at, workspace_id`;
 const DIAGRAM_LIST = `SELECT d.id, d.name, d.created_at, d.updated_at, d.workspace_id, u.username AS owner_name
   FROM diagrams d LEFT JOIN users u ON u.id = d.owner_id`;
 const SHARE_COLS = `id, token, label, role, created_at, last_used_at, expires_at`;
-const SHARE_ACTIVE = `revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`;
 
 const routes: [string, RegExp, Handler][] = [
   [
