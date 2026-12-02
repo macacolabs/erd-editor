@@ -14,7 +14,7 @@ import {
   verifyPassword,
   type User,
 } from "./auth.ts";
-import { activeShare } from "./access.ts";
+import { activeShare, createPersonalWorkspace, personalWorkspaceId } from "./access.ts";
 import { VersionConflict, type Collab } from "./collab.ts";
 import { createHistory, type History } from "./history.ts";
 import { clientIp, createLimiter } from "./rate-limit.ts";
@@ -130,10 +130,15 @@ const routes: [string, RegExp, Handler][] = [
       if (!USERNAME.test(username) || password.length < 8 || password.length > 200) throw new HttpError(400, "invalid_input");
       const exists = await c.db.query(`SELECT 1 FROM users WHERE lower(username) = lower($1)`, [username]);
       if (exists.length) throw new HttpError(409, "username_taken");
-      const [user] = await c.db.query<User>(
-        `INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id, username`,
-        [username, await hashPassword(password)],
-      );
+      const passwordHash = await hashPassword(password);
+      const user = await c.db.transaction(async (q) => {
+        const [u] = await q<User>(`INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id, username`, [
+          username,
+          passwordHash,
+        ]);
+        await createPersonalWorkspace(q, u.id, u.username);
+        return u;
+      });
       return login(c, user);
     },
   ],
@@ -201,9 +206,10 @@ const routes: [string, RegExp, Handler][] = [
       if (!name) throw new HttpError(400, "invalid_input");
       const checked = checkDiagramFile(b.data);
       if (!checked.ok) throw new HttpError(400, checked.code === "unsupported_version" ? "unsupported_version" : "invalid_document", checked.detail);
+      const workspaceId = await personalWorkspaceId(c.db.query, user.id);
       const [row] = await c.db.query(
-        `INSERT INTO diagrams (owner_id, name, data) VALUES ($1, $2, $3) RETURNING ${DIAGRAM_META}`,
-        [user.id, name, JSON.stringify(checked.file)],
+        `INSERT INTO diagrams (owner_id, workspace_id, name, data) VALUES ($1, $2, $3, $4) RETURNING ${DIAGRAM_META}`,
+        [user.id, workspaceId, name, JSON.stringify(checked.file)],
       );
       return row;
     },

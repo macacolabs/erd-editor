@@ -146,16 +146,53 @@ CREATE INDEX IF NOT EXISTS diagram_versions_idx ON diagram_versions(diagram_id, 
     name: "version labels",
     sql: `ALTER TABLE diagram_versions ADD COLUMN IF NOT EXISTS label TEXT`,
   },
+  {
+    id: 5,
+    name: "workspaces",
+    // every diagram belongs to a workspace: one personal workspace per user, or a team.
+    // diagrams.owner_id now only records who created it.
+    sql: `
+CREATE TABLE workspaces (
+  id SERIAL PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('personal', 'team')),
+  name TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE workspace_members (
+  workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+  added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (workspace_id, user_id)
+);
+CREATE INDEX workspace_members_user_idx ON workspace_members(user_id);
+CREATE UNIQUE INDEX workspaces_personal_once ON workspaces(created_by) WHERE kind = 'personal';
+INSERT INTO workspaces (kind, name, created_by)
+  SELECT 'personal', u.username, u.id FROM users u
+  WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.kind = 'personal' AND w.created_by = u.id);
+INSERT INTO workspace_members (workspace_id, user_id, role)
+  SELECT w.id, w.created_by, 'admin' FROM workspaces w WHERE w.kind = 'personal'
+  ON CONFLICT DO NOTHING;
+ALTER TABLE diagrams ADD COLUMN workspace_id INTEGER REFERENCES workspaces(id) ON DELETE RESTRICT;
+UPDATE diagrams d SET workspace_id = w.id FROM workspaces w
+  WHERE w.kind = 'personal' AND w.created_by = d.owner_id AND d.workspace_id IS NULL;
+ALTER TABLE diagrams ALTER COLUMN workspace_id SET NOT NULL;
+CREATE INDEX diagrams_workspace_idx ON diagrams(workspace_id, updated_at DESC);
+ALTER TABLE diagrams ALTER COLUMN owner_id DROP NOT NULL;
+ALTER TABLE diagrams DROP CONSTRAINT diagrams_owner_id_fkey;
+ALTER TABLE diagrams ADD CONSTRAINT diagrams_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL`,
+  },
 ];
 
-async function migrate(db: Db) {
+async function migrate(db: Db, upTo = Infinity) {
   for (const stmt of SCHEMA.split(";").map((s) => s.trim()).filter(Boolean)) await db.query(stmt);
   await db.query(
     `CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   );
   const done = new Set((await db.query<{ id: number }>(`SELECT id FROM schema_migrations`)).map((r) => r.id));
   for (const m of MIGRATIONS) {
-    if (done.has(m.id)) continue;
+    if (done.has(m.id) || m.id > upTo) continue;
     try {
       await db.transaction(async (q) => {
         for (const stmt of m.sql.split(";").map((s) => s.trim()).filter(Boolean)) await q(stmt);
@@ -167,9 +204,10 @@ async function migrate(db: Db) {
   }
 }
 
-export async function openDb(): Promise<Db> {
+/** `migrateUpTo`: apply only migrations up to this id (tests of later migrations on older data). */
+export async function openDb(opts: { migrateUpTo?: number } = {}): Promise<Db> {
   const url = process.env.DATABASE_URL;
   const db = url ? await openPostgres(url) : await openPglite(resolve(process.env.PGLITE_DIR ?? "data/pglite"));
-  await migrate(db);
+  await migrate(db, opts.migrateUpTo);
   return db;
 }

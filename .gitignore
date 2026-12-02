@@ -51,3 +51,6 @@ temp/
 .idea
 # server logs
 logs/
+
+# superpowers plan workspaces (scratch)
+.superpowers/
