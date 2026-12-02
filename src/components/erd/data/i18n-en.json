@@ -557,5 +557,11 @@
   "mobile.viewOnly": "View only",
   "mobile.diagrams": "Diagrams",
   "mobile.close": "Close",
-  "mobile.editOnDesktop": "Phones can only view diagrams. Edit on a computer."
+  "mobile.editOnDesktop": "Phones can only view diagrams. Edit on a computer.",
+  "error.forbidden": "Only an admin can do this.",
+  "error.userNotFound": "No account has that username.",
+  "error.alreadyMember": "Already a member of the team.",
+  "error.lastAdmin": "A team needs at least one admin. Make another member admin first.",
+  "error.workspaceNotEmpty": "The team still has diagrams (including the trash) and cannot be deleted.",
+  "error.personalWorkspace": "Not possible in a personal workspace."
 }

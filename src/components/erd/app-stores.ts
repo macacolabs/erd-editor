@@ -6,7 +6,7 @@ import { persist } from "zustand/middleware";
 import { deserialize, serialize } from "./doc";
 import { getT } from "./i18n";
 import { useErdStore } from "./store";
-import { api, ApiError, errorMessage, type CollabRole, type DiagramFull, type DiagramMeta, type User } from "./api";
+import { api, ApiError, errorMessage, type CollabRole, type DiagramFull, type DiagramMeta, type User, type Workspace } from "./api";
 import { isApplyingRemote, useCollabStore } from "./collab";
 import samplesJson from "./data/samples.json";
 import type { DiagramFile } from "./types";
@@ -89,6 +89,54 @@ export type SampleKey = (typeof SAMPLE_KEYS)[number];
 const SAMPLES = samplesJson as unknown as DiagramFile[];
 const SAMPLE_MAP: Record<SampleKey, DiagramFile> = { payment: SAMPLES[0], membership: SAMPLES[1], library: SAMPLES[2] };
 
+// ---------------- workspaces ----------------
+const LS_WORKSPACE = "erd_workspace";
+
+interface WorkspaceState {
+  list: Workspace[];
+  /** the workspace whose diagrams the explorer lists */
+  currentId: number | null;
+  /** team whose settings modal is open */
+  settingsId: number | null;
+  refresh: () => Promise<void>;
+  /** switch the explorer to another workspace (the open diagram stays open) */
+  select: (id: number) => Promise<void>;
+  current: () => Workspace | null;
+  openSettings: (id: number) => void;
+  closeSettings: () => void;
+  reset: () => void;
+}
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  list: [],
+  currentId: null,
+  settingsId: null,
+  refresh: async () => {
+    const list = await api.listWorkspaces();
+    const stored = Number(localStorage.getItem(LS_WORKSPACE));
+    const keep = [get().currentId, stored].find((id) => id && list.some((w) => w.id === id));
+    // a workspace one no longer belongs to falls back to the personal one
+    const currentId = keep ?? list.find((w) => w.kind === "personal")?.id ?? null;
+    if (currentId !== null) localStorage.setItem(LS_WORKSPACE, String(currentId));
+    set({ list, currentId });
+  },
+  select: async (id) => {
+    if (get().currentId === id) return;
+    localStorage.setItem(LS_WORKSPACE, String(id));
+    set({ currentId: id });
+    await useDiagramStore.getState().fetchList();
+  },
+  current: () => get().list.find((w) => w.id === get().currentId) ?? null,
+  openSettings: (id) => set({ settingsId: id }),
+  closeSettings: () => set({ settingsId: null }),
+  reset: () => {
+    localStorage.removeItem(LS_WORKSPACE);
+    set({ list: [], currentId: null, settingsId: null });
+  },
+}));
+
+const currentWorkspaceId = () => useWorkspaceStore.getState().currentId ?? undefined;
+
 // ---------------- diagrams ----------------
 export type { DiagramMeta } from "./api";
 
@@ -158,7 +206,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   dirty: false,
   saving: false,
   activeSampleKey: null,
-  fetchList: async () => set({ list: await api.listDiagrams() }),
+  fetchList: async () => set({ list: await api.listDiagrams(currentWorkspaceId()) }),
   confirmDiscard: async () => {
     if (!get().dirty) return true;
     const t = getT();
@@ -185,6 +233,9 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     loadIntoEditor(d.data, { silent: true, resetHistory: true });
     set({ currentId: id, knownVersion: d.version ?? 0, dirty: false, activeSampleKey: null });
     setLastId(id);
+    // the explorer follows the diagram into its workspace
+    if (d.workspace_id && d.workspace_id !== useWorkspaceStore.getState().currentId)
+      void useWorkspaceStore.getState().select(d.workspace_id).catch(() => {});
     // Owners join the diagram's room right away, so share-link guests see their edits live.
     useCollabStore.getState().connect(id);
   },
@@ -211,7 +262,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
           placeholder: t("diagram.namePlaceholder"),
         });
         if (!name) return;
-        const d = await api.createDiagram(name, data);
+        const d = await api.createDiagram(name, data, currentWorkspaceId());
         set({ currentId: d.id });
         setLastId(d.id);
         endShareSession();
@@ -292,7 +343,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     if (!name) return;
     try {
       const full = await api.getDiagram(id);
-      await api.createDiagram(name, full.data);
+      // the copy stays in the same workspace as the original
+      await api.createDiagram(name, full.data, full.workspace_id);
       await get().fetchList();
     } catch (e) {
       await alertDialog(`${t("diagram.duplicateFailed")}\n${errorMessage(e)}`, t("diagram.duplicateFailedTitle"));
@@ -376,6 +428,15 @@ useCollabStore.subscribe((c, prev) => {
 // ---------------- auth ----------------
 export type AuthStatus = "loading" | "anon" | "authed";
 
+async function loadWorkspaceAndList() {
+  try {
+    await useWorkspaceStore.getState().refresh();
+    await useDiagramStore.getState().fetchList();
+  } catch {
+    // the explorer shows an empty list; the next action retries
+  }
+}
+
 /** Shared by repeated calls (React StrictMode runs the init effect twice), so callers wait for the result. */
 let authInit: Promise<void> | null = null;
 
@@ -398,6 +459,7 @@ export const useAuthStore = create<{
     authInit ??= (async () => {
       try {
         set({ user: await api.me(), status: "authed" });
+        await useWorkspaceStore.getState().refresh();
         await useDiagramStore.getState().fetchList();
         if (!skipRestore) await useDiagramStore.getState().restoreLastOpened();
       } catch {
@@ -408,11 +470,11 @@ export const useAuthStore = create<{
   },
   login: async (username, password) => {
     set({ user: await api.login(username, password), status: "authed", modalOpen: false });
-    void useDiagramStore.getState().fetchList().catch(() => {});
+    void loadWorkspaceAndList();
   },
   register: async (username, password) => {
     set({ user: await api.register(username, password), status: "authed", modalOpen: false });
-    void useDiagramStore.getState().fetchList().catch(() => {});
+    void loadWorkspaceAndList();
   },
   logout: async () => {
     if (!(await useDiagramStore.getState().confirmDiscard())) return;
@@ -423,6 +485,7 @@ export const useAuthStore = create<{
     } finally {
       set({ user: null, status: "anon" });
       useDiagramStore.getState().reset();
+      useWorkspaceStore.getState().reset();
     }
   },
   openModal: () => set({ modalOpen: true }),

@@ -557,5 +557,11 @@
   "mobile.viewOnly": "보기 전용",
   "mobile.diagrams": "다이어그램",
   "mobile.close": "닫기",
-  "mobile.editOnDesktop": "휴대폰에서는 보기만 할 수 있습니다. 편집은 PC에서 해 주세요."
+  "mobile.editOnDesktop": "휴대폰에서는 보기만 할 수 있습니다. 편집은 PC에서 해 주세요.",
+  "error.forbidden": "이 작업은 관리자만 할 수 있습니다.",
+  "error.userNotFound": "그 사용자명의 계정이 없습니다.",
+  "error.alreadyMember": "이미 팀 멤버입니다.",
+  "error.lastAdmin": "팀에는 관리자가 한 명 이상 있어야 합니다. 다른 멤버를 먼저 관리자로 지정하세요.",
+  "error.workspaceNotEmpty": "팀에 다이어그램이 남아 있어 삭제할 수 없습니다(휴지통 포함).",
+  "error.personalWorkspace": "개인 공간에서는 할 수 없는 작업입니다."
 }
