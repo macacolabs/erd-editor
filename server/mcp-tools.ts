@@ -244,22 +244,26 @@ function columnFields(c: Partial<ColumnInput>): Partial<Column> {
   return out;
 }
 
-function findColumn(e: Entity, name: string): Column {
-  const c = e.columns.find((x) => x.name === name) ?? e.columns.find((x) => x.name.toLowerCase() === name.toLowerCase());
-  if (!c) throw new ToolError(`${e.name} has no column "${name}"`);
-  return c;
+/** By id, else exact name, else the single case-insensitive match; several matches are an error, never a guess. */
+function pick<T extends { id: string; name: string }>(items: T[], ref: string, what: string): T {
+  const byId = items.find((x) => x.id === ref);
+  if (byId) return byId;
+  const exact = items.filter((x) => x.name === ref);
+  if (exact.length === 1) return exact[0];
+  const loose = exact.length ? exact : items.filter((x) => x.name.toLowerCase() === ref.toLowerCase());
+  if (loose.length === 1) return loose[0];
+  if (loose.length > 1) throw new ToolError(`"${ref}" matches several ${what}s: ${loose.map((x) => `${x.name} (id ${x.id})`).join(", ")}; use the exact name or the id`);
+  throw new ToolError(`no ${what} "${ref}"`);
 }
 
-function findGroup(e: Entity, ref: string) {
-  const g = (e.subtypeGroups ?? []).find((x) => x.id === ref || x.name.toLowerCase() === ref.toLowerCase());
-  if (!g) throw new ToolError(`${e.name} has no subtype group "${ref}"`);
-  return g;
-}
+const findColumn = (e: Entity, name: string): Column => pick(e.columns, name, `column of ${e.name}`);
+const findGroup = (e: Entity, ref: string) => pick(e.subtypeGroups ?? [], ref, `subtype group of ${e.name}`);
+const findSubtypeRef = (e: Entity, ref: string) => pick((e.subtypeGroups ?? []).flatMap((g) => g.subtypes), ref, `subtype of ${e.name}`);
 
-function findSubtypeRef(e: Entity, ref: string) {
-  for (const g of e.subtypeGroups ?? [])
-    for (const s of g.subtypes) if (s.id === ref || s.name.toLowerCase() === ref.toLowerCase()) return s;
-  throw new ToolError(`${e.name} has no subtype "${ref}"`);
+/** a new name must not collide (case-insensitively) with a sibling's */
+function assertFreeName(items: { id: string; name: string }[], selfId: string, name: string, what: string) {
+  const clash = items.find((x) => x.id !== selfId && x.name.toLowerCase() === name.toLowerCase());
+  if (clash) throw new ToolError(`another ${what} is already named "${clash.name}"`);
 }
 
 const locksOf = (ctx: ToolCtx) => {
@@ -437,6 +441,7 @@ const writeTools: Record<string, Tool> = {
     run: (ctx, a: { diagram_id: number; edit_token: string; entity: string; name?: string; logical_name?: string; description?: string; color?: string }) =>
       edit(ctx, a, (doc) => {
         const e = resolveEntity(doc, a.entity);
+        if (a.name !== undefined) assertFreeName(doc.entities, e.id, a.name, "entity");
         const patch: Partial<Entity> = {};
         if (a.name !== undefined) patch.name = a.name;
         if (a.logical_name !== undefined) patch.logicalName = a.logical_name;
@@ -474,6 +479,7 @@ const writeTools: Record<string, Tool> = {
       edit(ctx, a, (doc) => {
         const e = resolveEntity(doc, a.entity);
         const c = findColumn(e, a.column_name);
+        if (a.changes.name !== undefined) assertFreeName(e.columns, c.id, a.changes.name, `column of ${e.name}`);
         return { doc: updateColumn(doc, e.id, c.id, columnFields(a.changes)), summary: `updated ${e.name}.${a.changes.name ?? c.name}` };
       }),
   },

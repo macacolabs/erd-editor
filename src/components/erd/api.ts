@@ -208,6 +208,8 @@ const ERROR_KEYS: Record<string, string> = {
   unsupported_version: "error.unsupportedVersion",
   too_many_attempts: "error.tooManyAttempts",
   forbidden: "error.forbidden",
+  locked: "error.locked",
+  locked: "error.locked",
   user_not_found: "error.userNotFound",
   already_member: "error.alreadyMember",
   last_admin: "error.lastAdmin",

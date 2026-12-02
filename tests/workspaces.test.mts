@@ -205,6 +205,7 @@ assert.equal((await call(alice, "DELETE", `/api/workspaces/${team.id}`)).body.er
 // moving between workspaces
 const bobOwn = (await call(bob, "POST", "/api/diagrams", { name: "밥개인", data: file })).body;
 assert.equal(bobOwn.workspace_id, bobPersonal);
+assert.equal((await call(bob, "POST", `/api/diagrams/${bobOwn.id}/move`, {})).status, 400, "a move needs a target");
 assert.equal((await call(bob, "POST", `/api/diagrams/${bobOwn.id}/move`, { workspaceId: alicePersonal })).status, 404, "target not mine");
 assert.equal((await call(bob, "POST", `/api/diagrams/${bobOwn.id}/move`, { workspaceId: team.id })).status, 200, "personal -> team");
 assert.equal((await call(alice, "GET", `/api/diagrams/${bobOwn.id}`)).status, 200);

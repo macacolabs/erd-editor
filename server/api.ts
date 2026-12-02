@@ -227,7 +227,9 @@ const routes: [string, RegExp, Handler][] = [
     /^\/api\/diagrams\/([^/]+)\/move$/,
     async (c) => {
       const { id, user, workspaceId: from, role } = await diagramIn(c, c.params[0]);
-      const to = await workspaceParam(c, user.id, (await c.body()).workspaceId ?? "");
+      const target = (await c.body()).workspaceId;
+      if (target === undefined || target === null || target === "") throw new HttpError(400, "invalid_input");
+      const to = await workspaceParam(c, user.id, target);
       if (to === from) return { ok: true };
       // taking a diagram out of a team cuts the other members off: team admins only
       const [src] = await c.db.query<{ kind: string }>(`SELECT kind FROM workspaces WHERE id = $1`, [from]);

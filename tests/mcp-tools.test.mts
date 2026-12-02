@@ -185,6 +185,27 @@ assert.match((await callTool(ctx(A), "add_memo", { diagram_id: td, edit_token: t
   assert.match(r.text, /stopped/);
   assert.equal((await collab.current(td))!.doc.memos.length, memos, "nothing committed after the stop");
 }
+// names are never guessed, and renames never create duplicates
+{
+  // people may have made columns that differ only in case
+  const cur = (await collab.current(td))!;
+  const doc = cur.doc as any;
+  const pay = doc.entities.find((e: any) => e.name === "customer");
+  const twin = { ...pay.columns[0], id: "twin-1", name: "CODE", isPK: false, isFK: false, isNN: false };
+  const twin2 = { ...twin, id: "twin-2", name: "code" };
+  await collab.commitDoc(td, { ...doc, entities: doc.entities.map((e: any) => (e.id === pay.id ? { ...e, columns: [...e.columns, twin, twin2] } : e)) }, { userId: A.id });
+  const t4 = (await callTool(ctx(A), "start_editing", { diagram_id: td })).data.edit_token;
+  const amb = await callTool(ctx(A), "update_column", { diagram_id: td, edit_token: t4, entity: "customer", column_name: "Code", changes: { not_null: true } });
+  assert.equal(amb.isError, true);
+  assert.match(amb.text, /CODE.*code|code.*CODE/, "both candidates are named");
+  assert.equal((await callTool(ctx(A), "update_column", { diagram_id: td, edit_token: t4, entity: "customer", column_name: "code", changes: { not_null: true } })).isError ?? false, false, "an exact match is fine");
+  const dupEntity = await callTool(ctx(A), "update_entity", { diagram_id: td, edit_token: t4, entity: "customer", name: "ORDERS" });
+  assert.equal(dupEntity.isError, true, "renaming onto another entity's name is refused");
+  const dupColumn = await callTool(ctx(A), "update_column", { diagram_id: td, edit_token: t4, entity: "customer", column_name: "code", changes: { name: "ID" } });
+  assert.equal(dupColumn.isError, true, "renaming onto another column's name is refused");
+  assert.equal((await callTool(ctx(A), "update_entity", { diagram_id: td, edit_token: t4, entity: "customer", name: "Customer" })).isError ?? false, false, "changing only the case of its own name is fine");
+  await callTool(ctx(A), "finish_editing", { diagram_id: td, edit_token: t4 });
+}
 // create_diagram hands out a lock on the new diagram
 const cd = await callTool(ctx(B), "create_diagram", { name: "새 ERD", workspace_id: team.id });
 assert.equal(cd.isError ?? false, false, cd.text);
