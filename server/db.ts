@@ -191,6 +191,54 @@ ALTER TABLE diagrams ADD CONSTRAINT diagrams_owner_id_fkey FOREIGN KEY (owner_id
 ALTER TABLE diagram_shares ADD COLUMN IF NOT EXISTS created_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
 UPDATE diagram_shares s SET created_by = d.owner_id FROM diagrams d WHERE d.id = s.diagram_id AND s.created_by IS NULL`,
   },
+  {
+    id: 7,
+    name: "oauth for mcp clients",
+    // clients (dynamically registered or client ID metadata documents), one-time codes, grants ("connected apps")
+    // and access / refresh tokens; codes and tokens are stored as sha256
+    sql: `
+CREATE TABLE oauth_clients (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('dcr', 'cimd')),
+  name TEXT NOT NULL,
+  redirect_uris JSONB NOT NULL,
+  secret_hash TEXT,
+  metadata JSONB NOT NULL,
+  fetched_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  grant_id INTEGER,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ
+);
+CREATE TABLE oauth_grants (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ,
+  revoked_at TIMESTAMPTZ
+);
+CREATE INDEX oauth_grants_user_idx ON oauth_grants(user_id);
+CREATE TABLE oauth_tokens (
+  token_hash TEXT PRIMARY KEY,
+  grant_id INTEGER NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ
+);
+CREATE INDEX oauth_tokens_grant_idx ON oauth_tokens(grant_id)`,
+  },
 ];
 
 async function migrate(db: Db, upTo = Infinity) {

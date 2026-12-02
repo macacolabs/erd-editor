@@ -10,6 +10,7 @@ import { createApi } from "./api.ts";
 import { createHistory } from "./history.ts";
 import { createEditLocks, type LockInfo } from "./edit-locks.ts";
 import { createMcpHandler, publicUrlFromEnv, staticTokenAuth } from "./mcp.ts";
+import { createOAuth } from "./oauth.ts";
 
 const dev = process.env.NODE_ENV !== "production" && !process.argv.includes("--production");
 if (!dev) Object.assign(process.env, { NODE_ENV: "production" });
@@ -32,6 +33,7 @@ const collab = createCollab(db, log, { onSaved: (id, version, data) => history.a
 notifyVersions = (id) => collab.notify(id, { type: "versions" });
 notifyLock = (id, lock) => collab.notify(id, { type: "lock", lock });
 const api = createApi(db, collab, log, history, locks);
+const oauth = createOAuth({ db, collab, publicUrl: publicUrlFromEnv });
 const mcp = createMcpHandler({ db, collab, history, locks, authenticate: staticTokenAuth(db), publicUrl: publicUrlFromEnv });
 if (!publicUrlFromEnv()) log("PUBLIC_URL is not set: /mcp and OAuth answer 503 until it is");
 // trash retention: once at start, then daily
@@ -54,7 +56,9 @@ const routerUpgrade = (app as unknown as { upgradeHandler?: UpgradeFn }).upgrade
 const nextUpgrade: UpgradeFn = (req, socket, head) => routerUpgrade(req, socket, head);
 
 const server = createServer((req, res) => {
-  mcp(req, res)
+  oauth
+    .handle(req, res)
+    .then((handled) => handled || mcp(req, res))
     .then((handled) => handled || api(req, res))
     .then((handled) => {
       if (!handled) return handle(req, res);
