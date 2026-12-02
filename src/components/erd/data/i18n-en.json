@@ -552,5 +552,10 @@
   "diff.why.existingRows": "Fails if existing rows violate the condition.",
   "diff.why.orphans": "Fails if existing rows have no parent.",
   "diff.why.pk": "Changing the primary key affects the FKs and indexes that use it.",
-  "diff.why.identity": "Changing auto increment can leave values and the sequence out of step."
+  "diff.why.identity": "Changing auto increment can leave values and the sequence out of step.",
+  "mobile.menu": "Menu",
+  "mobile.viewOnly": "View only",
+  "mobile.diagrams": "Diagrams",
+  "mobile.close": "Close",
+  "mobile.editOnDesktop": "Phones can only view diagrams. Edit on a computer."
 }

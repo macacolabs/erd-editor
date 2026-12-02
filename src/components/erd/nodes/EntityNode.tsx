@@ -161,6 +161,7 @@ function EntityNodeImpl({ data }: NodeProps<EntityFlowNode>) {
   useEffect(() => () => setEntityBoxes(entity.id, {}), [entity.id, setEntityBoxes]);
 
   const startEdit = (key: string, v: string) => {
+    if (useErdStore.getState().readOnly) return; // view-only link or phone: no inline editing
     setEditing(key);
     setDraft(v);
   };

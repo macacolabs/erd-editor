@@ -552,5 +552,10 @@
   "diff.why.existingRows": "조건에 맞지 않는 기존 행이 있으면 실패합니다.",
   "diff.why.orphans": "부모가 없는 기존 행이 있으면 실패합니다.",
   "diff.why.pk": "기본키를 바꾸면 이를 참조하는 FK와 인덱스도 영향을 받습니다.",
-  "diff.why.identity": "자동 증가 설정을 바꾸면 기존 값과 시퀀스가 어긋날 수 있습니다."
+  "diff.why.identity": "자동 증가 설정을 바꾸면 기존 값과 시퀀스가 어긋날 수 있습니다.",
+  "mobile.menu": "메뉴",
+  "mobile.viewOnly": "보기 전용",
+  "mobile.diagrams": "다이어그램",
+  "mobile.close": "닫기",
+  "mobile.editOnDesktop": "휴대폰에서는 보기만 할 수 있습니다. 편집은 PC에서 해 주세요."
 }

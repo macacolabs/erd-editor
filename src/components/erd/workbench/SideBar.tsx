@@ -51,6 +51,7 @@ function Explorer() {
   const rename = useDiagramStore((s) => s.rename);
   const duplicate = useDiagramStore((s) => s.duplicate);
   const remove = useDiagramStore((s) => s.remove);
+  const phone = useErdStore((s) => s.deviceReadOnly);
   const entities = useErdStore((s) => s.entities);
   const memos = useErdStore((s) => s.memos);
   const selectedEntityId = useErdStore((s) => s.selectedEntityId);
@@ -85,7 +86,7 @@ function Explorer() {
         open={openDiagrams}
         onToggle={() => setOpenDiagrams((v) => !v)}
         actions={
-          status === "authed" && (
+          status === "authed" && !phone && (
             <button className={iconBtn} onClick={() => void startNew()} title={t("sidebar.newDiagram")} aria-label={t("sidebar.newDiagram")}>
               <span className="material-symbols-outlined text-[16px]">add</span>
             </button>
@@ -116,7 +117,8 @@ function Explorer() {
                 >
                   <span className="material-symbols-outlined text-[15px] text-on-surface-variant shrink-0">schema</span>
                   <span className="truncate flex-1">{d.name}</span>
-                  <span className="flex opacity-0 group-hover:opacity-100">
+                  {/* hover-only actions: invisible but tappable on phones, so hidden there */}
+                  <span className={`${phone ? "hidden" : "flex"} opacity-0 group-hover:opacity-100`}>
                     <button
                       className={iconBtn}
                       onClick={(e) => {
@@ -240,25 +242,29 @@ function Samples() {
   const t = useT();
   const loadSample = useDiagramStore((s) => s.loadSample);
   const startNew = useDiagramStore((s) => s.startNew);
-  const readOnly = useErdStore((s) => s.readOnly);
+  // a view-only share session must not be replaced; on a phone, opening a sample is just viewing
+  const shareReadOnly = useErdStore((s) => s.shareReadOnly);
+  const phone = useErdStore((s) => s.deviceReadOnly);
   return (
     <div className="px-3 py-2 flex flex-col gap-1" data-testid="sample-diagrams">
       <p className="text-[12px] text-on-surface-variant m-0 mb-2 leading-relaxed">{t("sidebar.samplesHint")}</p>
-      <button
-        className="h-8 px-2 rounded flex items-center gap-2 text-[13px] text-on-surface hover:bg-surface-variant cursor-pointer disabled:opacity-40"
-        onClick={() => void startNew()}
-        disabled={readOnly}
-      >
-        <span className="material-symbols-outlined text-[18px] text-on-surface-variant">draft</span>
-        {t("menu.newDiagram")}
-      </button>
+      {!phone && (
+        <button
+          className="h-8 px-2 rounded flex items-center gap-2 text-[13px] text-on-surface hover:bg-surface-variant cursor-pointer disabled:opacity-40"
+          onClick={() => void startNew()}
+          disabled={shareReadOnly}
+        >
+          <span className="material-symbols-outlined text-[18px] text-on-surface-variant">draft</span>
+          {t("menu.newDiagram")}
+        </button>
+      )}
       {SAMPLE_KEYS.map((key) => (
         <button
           key={key}
           data-testid={`sample-${key}`}
           className="h-8 px-2 rounded flex items-center gap-2 text-[13px] text-on-surface hover:bg-surface-variant cursor-pointer disabled:opacity-40"
           onClick={() => void loadSample(key)}
-          disabled={readOnly}
+          disabled={shareReadOnly}
         >
           <span className="material-symbols-outlined text-[18px] text-primary">{SAMPLE_ICONS[key]}</span>
           {t(`sample.${key}`)}

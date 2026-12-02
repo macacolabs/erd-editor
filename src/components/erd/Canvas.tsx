@@ -162,6 +162,7 @@ export function Canvas() {
   const openRelationshipEditor = useErdStore((s) => s.openRelationshipEditor);
   const openMemoEditor = useErdStore((s) => s.openMemoEditor);
   const readOnly = useErdStore((s) => s.readOnly);
+  const mobile = useErdStore((s) => s.deviceReadOnly);
   const activeSampleKey = useDiagramStore((s) => s.activeSampleKey);
   const startNew = useDiagramStore((s) => s.startNew);
   const [pending, setPending] = useState<Connection | null>(null);
@@ -283,14 +284,21 @@ export function Canvas() {
     },
     [selectEdge],
   );
-  const onNodeContextMenu = useCallback((e: ReactMouseEvent, n: ErdFlowNode) => {
-    e.preventDefault();
-    setMenu({ x: e.clientX, y: e.clientY, type: n.type === "memo" ? "memo" : "entity", id: n.id });
-  }, []);
-  const onEdgeContextMenu = useCallback((e: ReactMouseEvent, edge: RelationshipFlowEdge) => {
-    e.preventDefault();
-    setMenu({ x: e.clientX, y: e.clientY, type: "relationship", id: edge.id });
-  }, []);
+  // the menu only offers edit / delete, so read-only views (view-only links, phones) get none
+  const onNodeContextMenu = useCallback(
+    (e: ReactMouseEvent, n: ErdFlowNode) => {
+      e.preventDefault();
+      if (!readOnly) setMenu({ x: e.clientX, y: e.clientY, type: n.type === "memo" ? "memo" : "entity", id: n.id });
+    },
+    [readOnly],
+  );
+  const onEdgeContextMenu = useCallback(
+    (e: ReactMouseEvent, edge: RelationshipFlowEdge) => {
+      e.preventDefault();
+      if (!readOnly) setMenu({ x: e.clientX, y: e.clientY, type: "relationship", id: edge.id });
+    },
+    [readOnly],
+  );
   const onMenuEdit = useCallback(() => {
     if (!menu) return;
     if (menu.type === "entity") openEntityEditor(menu.id);
@@ -344,11 +352,13 @@ export function Canvas() {
         <ExclusiveArcs />
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--erd-dot)" />
         <CanvasControls isFullscreen={isFullscreen} onToggleFullscreen={() => void toggleFullscreen()} />
-        <MiniMap<ErdFlowNode>
-          nodeColor={(n) => entities.find((e) => e.id === n.id)?.color ?? "#6366f1"}
-          style={{ width: 160, height: 104, background: "var(--erd-side)", border: "1px solid var(--erd-outline-variant)" }}
-          maskColor="color-mix(in srgb, var(--erd-canvas) 70%, transparent)"
-        />
+        {!mobile && (
+          <MiniMap<ErdFlowNode>
+            nodeColor={(n) => entities.find((e) => e.id === n.id)?.color ?? "#6366f1"}
+            style={{ width: 160, height: 104, background: "var(--erd-side)", border: "1px solid var(--erd-outline-variant)" }}
+            maskColor="color-mix(in srgb, var(--erd-canvas) 70%, transparent)"
+          />
+        )}
       </ReactFlow>
       {!readOnly && activeSampleKey && (
         <div

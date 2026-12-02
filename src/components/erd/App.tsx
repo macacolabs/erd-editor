@@ -1,7 +1,9 @@
 "use client";
 // Root editor shell.
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useErdStore } from "./store";
+import { useIsMobile } from "./mobile";
+import { MobileBar, MobileDrawer } from "./workbench/MobileShell";
 import {
   SAMPLE_KEYS,
   type SampleKey,
@@ -38,8 +40,6 @@ import {
   confirmDeleteRelationship,
 } from "./actions";
 
-const SAMPLE_INTRO_KEY = "erd_sample_intro_shown";
-
 function sampleFromUrl(): SampleKey | null {
   const v = new URLSearchParams(window.location.search).get("sample");
   return v !== null && (SAMPLE_KEYS as readonly string[]).includes(v) ? (v as SampleKey) : null;
@@ -73,6 +73,19 @@ export function App() {
   const theme = useThemeStore((s) => s.theme);
   const locale = useLocaleStore((s) => s.locale);
 
+  // phone-sized screens: view-only layout
+  const mobile = useIsMobile();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const openDrawer = useCallback(() => {
+    const v = useWorkbenchStore.getState().sideView;
+    if (v !== "explorer" && v !== "samples") useWorkbenchStore.setState({ sideView: "explorer" });
+    setDrawerOpen(true);
+  }, []);
+  useEffect(() => {
+    useErdStore.getState().setDeviceReadOnly(mobile);
+  }, [mobile]);
+
   // init + /d/<token> + ?sample=
   useEffect(() => {
     const token = shareTokenFromUrl();
@@ -100,19 +113,12 @@ export function App() {
     if (status === "authed" && share.token && share.needsLogin) void share.enter(share.token);
   }, [status]);
 
-  // first visit: show e-commerce sample
+  // signed out with an empty editor: show the membership sample (supertype/subtype notation).
+  // Signed-out work is never saved, so every such visit starts from the sample.
   useEffect(() => {
     if (status !== "anon") return;
-    if (
-      navigator.webdriver ||
-      shareTokenFromUrl() ||
-      sampleFromUrl() ||
-      localStorage.getItem(SAMPLE_INTRO_KEY) ||
-      useErdStore.getState().entities.length > 0
-    )
-      return;
-    localStorage.setItem(SAMPLE_INTRO_KEY, "1");
-    void useDiagramStore.getState().loadSample("payment");
+    if (navigator.webdriver || shareTokenFromUrl() || sampleFromUrl() || useErdStore.getState().entities.length > 0) return;
+    void useDiagramStore.getState().loadSample("membership");
   }, [status]);
 
   // autosave every 5s while logged in
@@ -198,23 +204,35 @@ export function App() {
 
   return (
     <ReactFlowProvider>
-    <div className="flex flex-col w-screen h-screen overflow-hidden bg-background text-on-surface font-sans text-[13px]">
-      <MenuBar />
-      <div className="flex flex-1 overflow-hidden min-h-0">
-        <ActivityBar />
-        {sideOpen && <SideBar />}
-        <div className="flex-1 min-w-0 flex flex-col">
-          <EditorHeader />
+    <div className="flex flex-col w-screen h-dvh overflow-hidden bg-background text-on-surface font-sans text-[13px]">
+      {mobile ? (
+        <>
+          <MobileBar onMenu={openDrawer} />
           <div className="relative flex-1 min-h-0 flex flex-col">
             <Canvas />
-            <ConflictToast />
           </div>
-          {panelOpen && <BottomPanel />}
-        </div>
-        {propertiesOpen && <PropertiesPanel />}
-      </div>
-      <StatusBar />
-      {palette && <CommandPalette key={palette} />}
+          <MobileDrawer open={drawerOpen} onClose={closeDrawer} />
+        </>
+      ) : (
+        <>
+          <MenuBar />
+          <div className="flex flex-1 overflow-hidden min-h-0">
+            <ActivityBar />
+            {sideOpen && <SideBar />}
+            <div className="flex-1 min-w-0 flex flex-col">
+              <EditorHeader />
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <Canvas />
+                <ConflictToast />
+              </div>
+              {panelOpen && <BottomPanel />}
+            </div>
+            {propertiesOpen && <PropertiesPanel />}
+          </div>
+          <StatusBar />
+        </>
+      )}
+      {palette && !mobile && <CommandPalette key={palette} />}
       {authOpen && <AuthModal />}
       {mcpOpen && <McpModal />}
       {shareOpen && <ShareModal />}

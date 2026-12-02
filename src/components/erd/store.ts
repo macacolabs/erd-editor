@@ -62,11 +62,17 @@ export interface ErdState extends Doc {
   selectedMemoIds: string[];
   collapsedEntityIds: string[];
   pendingConnection: PendingConnection | null;
+  /** true when either the share permission or the device (phone-sized screen) forbids editing */
   readOnly: boolean;
+  shareReadOnly: boolean;
+  deviceReadOnly: boolean;
   past: HistoryStep[];
   future: HistoryStep[];
   lastUndo: UndoReport | null;
+  /** read-only from the share permission (collaboration) */
   setReadOnly: (v: boolean) => void;
+  /** read-only because the screen is phone-sized (view-only mobile layout) */
+  setDeviceReadOnly: (v: boolean) => void;
   /** Replay an op received from another client (no history, no emit). */
   applyRemote: (op: string, args: readonly unknown[]) => void;
   /** Replace the document with one received from another client (no history, keeps valid selection). */
@@ -229,10 +235,13 @@ export const useErdStore = create<ErdState>((set, get) => {
     collapsedEntityIds: [],
     pendingConnection: null,
     readOnly: false,
+    shareReadOnly: false,
+    deviceReadOnly: false,
     past: [],
     future: [],
     lastUndo: null,
-    setReadOnly: (v) => set({ readOnly: v }),
+    setReadOnly: (v) => set((s) => ({ shareReadOnly: v, readOnly: v || s.deviceReadOnly })),
+    setDeviceReadOnly: (v) => set((s) => ({ deviceReadOnly: v, readOnly: v || s.shareReadOnly })),
     applyRemote: (op, args) =>
       set((s) => {
         const d = applyOp(docOf(s), op, Array.isArray(args) ? args : []);
