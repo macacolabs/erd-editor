@@ -86,8 +86,8 @@ The share link page is `/d/<token>` (`${origin}/d/${token}`).
 
 ## WebSocket `/ws/diagram/:id[?share=<token>]`
 
-Authenticated by the `erd_sid` cookie. Role: `owner` if the user owns the diagram, otherwise the role of a valid
-share token (`editor` / `viewer`). No access → server sends `{type:"error", code:"forbidden"}` and closes.
+Authenticated by the `erd_sid` cookie. Role: `owner` for members of the diagram's workspace, otherwise the role of a
+valid share token (`editor` / `viewer`). No access → server sends `{type:"error", code:"forbidden"}` and closes.
 An upgrade whose `Origin` is not the server's own host (or listed in `ALLOWED_ORIGINS`, comma separated) is refused
 with 403.
 
@@ -109,11 +109,14 @@ Client → server
 
 Server → client
 
-- `{type:"init", you, participants, doc, version, applied:[opId…]}` — the room document at `version`, and which of
-  the `hello.pending` ids were already applied (do not apply or send those again; send the rest).
+- `{type:"init", you, participants, doc, version, applied:[opId…], lock}` — the room document at `version`, and which of
+  the `hello.pending` ids were already applied (do not apply or send those again; send the rest). `lock` is the
+  current Claude edit lock (`{holder:{userId, username, clientName}, expiresAt}`) or `null`.
+- `{type:"lock", lock}` — Claude took, extended or released the edit lock. While a lock is held the editor is
+  read-only.
 - `{type:"ack", opId, version, dup}` — your op was stored as `version` (`dup`: it already was).
 - `{type:"nack", opId, code, reason}` — your op was refused and not stored: `invalid` (malformed), `conflict`
-  (its target no longer exists / id already taken), `forbidden` (viewer). `server_error` / `not_ready` are
+  (its target no longer exists / id already taken), `forbidden` (viewer), `locked` (Claude holds the diagram). `server_error` / `not_ready` are
   transient: reconnect and send it again.
 - `{type:"op", opId, op, args, version, from}` — someone else's op (`from` = clientId, `"server"` for REST saves).
   Versions arrive strictly in order; a gap means the client must reconnect (`init` again).
@@ -147,6 +150,32 @@ Durability:
   `version_conflict` when the document has changed since. `GET /api/diagrams/:id` returns the live document and
   its `version`. The editor does not upload whole documents while it is connected to the diagram.
 - Schema changes are numbered migrations in `server/db.ts` (`schema_migrations` table), applied at start.
+
+## MCP and OAuth
+
+Needs `PUBLIC_URL`; without it these endpoints answer 503 `public_url_not_set`.
+
+| Method & path | What |
+|---|---|
+| `POST /mcp` | MCP over Streamable HTTP, stateless, JSON responses. `Authorization: Bearer <token>`: an OAuth access token or a static token from `/api/mcp-tokens`. 401 carries `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp", scope="erd:read erd:write"`. GET/DELETE → 405 |
+| `GET /.well-known/oauth-protected-resource[/mcp]` | RFC 9728: `resource` = `${PUBLIC_URL}/mcp`, `authorization_servers` = `[PUBLIC_URL]` |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414; S256 only; `client_id_metadata_document_supported: true` |
+| `POST /oauth/register` | RFC 7591 (JSON). Redirects: https, or http on localhost. `client_secret` only for `client_secret_post`. 20 per hour per IP |
+| `GET /oauth/authorize` | unknown client / redirect → 400 page (no redirect); other errors → redirect with `error`; else 302 to `/oauth/consent?request=<id>` (10 min) |
+| `POST /oauth/token` | form. `authorization_code` (60 s, single use; reuse revokes the grant; PKCE S256) and `refresh_token` (rotated; a replay within 30 s is a retry, later revokes the grant) |
+| `POST /oauth/revoke` | RFC 7009; revokes the token's grant; always 200 |
+| `GET /api/oauth/request?id=` | consent page data `{clientName, clientHost, registered, scopes, user}` |
+| `POST /api/oauth/approve` | `{request, approve, scopes}` (session; `Origin` must be `PUBLIC_URL`) → `{redirect}` |
+| `GET /api/oauth/grants`, `DELETE /api/oauth/grants/:id` | connected apps of the signed-in user |
+| `POST /api/diagrams/:id/lock/release` | the editor's stop button: ends Claude's editing session (workspace members) |
+| `GET /api/config` | `{publicUrl, mcpUrl}` |
+
+Tools (`server/mcp-tools.ts`): `list_diagrams`, `get_diagram`, `get_sql`, `check_diagram` (scope `erd:read`); with
+`erd:write`: `start_editing` / `finish_editing` (edit lock, `edit_token`), `create_diagram`, `add_entity`,
+`update_entity`, `delete_entity`, `add_column`, `update_column`, `delete_column`, `add_relationship`,
+`update_relationship`, `delete_relationship`, `add_subtype_group`, `add_subtype`, `delete_subtype`, `add_memo`,
+`update_memo`, `delete_memo`, `apply_ddl` (new tables only), `auto_layout`. Edits go through `collab.commitDoc` and
+reach open editors as `op` from `"server"`; while locked, people's ops get `nack locked` and REST saves 423.
 
 ## FK constraints
 

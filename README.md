@@ -29,7 +29,7 @@
 - 공유 링크(편집자 / 보기 전용) `/d/<토큰>`: 팀 밖의 사람에게 다이어그램 하나를 보여 줄 때 씁니다.
   멤버가 팀에서 빠지면 그 사람이 만든 링크는 자동으로 취소됩니다.
 - WebSocket 실시간 동시편집, 접속자 표시, 다른 사람이 보고 있는 엔티티 표시
-- MCP 토큰 발급(엔드포인트 `/mcp`는 준비 중)
+- **Claude 연결(MCP)**: Claude가 다이어그램을 읽고 직접 그립니다. 아래 "Claude 연결" 참고.
 
 ## 빠르게 시작하기
 
@@ -58,6 +58,9 @@ npm run dev          # http://localhost:3000/app
 | `HOST` | `0.0.0.0` | 바인딩 주소 (같은 네트워크의 팀원이 `http://<이 PC IP>:<PORT>/app`으로 접속 가능) |
 | `DATABASE_URL` | (없음) | 지정하면 실제 PostgreSQL 사용. 예: `postgres://user:pass@host:5432/erd` |
 | `PGLITE_DIR` | `data/pglite` | `DATABASE_URL`이 없을 때 내장 DB 저장 위치 |
+| `PUBLIC_URL` | (없음) | 사람과 Claude가 접속하는 공개 주소(예: `https://erd.example.com`). 없으면 `/mcp`와 OAuth가 503 |
+| `MCP_LOCK_SECONDS` | `120` | Claude 편집 잠금이 편집 없이 유지되는 시간(초) |
+| `MCP_ACCESS_TTL_MIN` / `MCP_REFRESH_TTL_DAYS` | `60` / `30` | OAuth 액세스 토큰(분) / 리프레시 토큰(일) 수명 |
 
 로컬에서 PostgreSQL을 쓰려면:
 
@@ -67,6 +70,19 @@ DATABASE_URL=postgres://postgres:erd@localhost:5432/erd npm run dev
 ```
 
 스키마는 서버가 시작할 때 자동으로 만듭니다.
+
+## Claude 연결 (MCP)
+
+`PUBLIC_URL`을 설정하면 `${PUBLIC_URL}/mcp`가 MCP 서버(Streamable HTTP)로 동작합니다. 편집기의 **MCP 연결** 창에 주소와 연결 상태가 나옵니다.
+
+- **claude.ai 웹**: 설정 → 커넥터 → 사용자 지정 커넥터 추가에 `${PUBLIC_URL}/mcp`를 넣습니다. 열리는 창에서 ERD 편집기 계정으로 로그인하고
+  허용하면 연결됩니다(OAuth, 보기 전용으로도 허용 가능). 연결된 앱은 MCP 연결 창에서 끊을 수 있습니다. claude.ai가 접속해야 하므로
+  `PUBLIC_URL`은 인터넷에서 443 포트로 열려 있어야 합니다.
+- **Claude Code / Desktop**: MCP 연결 창에서 토큰을 발급해 표시되는 `claude mcp add …` 명령을 실행합니다.
+
+Claude는 내 개인 공간과 소속 팀의 다이어그램을 다룹니다. 편집하려면 먼저 `start_editing`으로 그 다이어그램을 잠그고, 잠긴 동안에는
+다른 Claude는 편집할 수 없으며 편집기는 보기 전용이 되고 "Claude 편집 중" 배너가 뜹니다. 배너의 **작업 중지**로 언제든 풀 수 있고,
+편집 없이 `MCP_LOCK_SECONDS`가 지나도 풀립니다. 잠금을 시작할 때마다 직전 상태가 버전 기록에 "Claude 편집 전"으로 남습니다.
 
 ## 배포
 
