@@ -626,5 +626,6 @@
   "mcp.cliTitle": "Tokens for Claude Code / Desktop",
   "common.copied": "Copied",
   "mcp.disconnectTitle": "Disconnect",
-  "mcp.disconnectMessage": "Disconnect {name}? An editing session it holds stops right away. To use it again, connect again from claude.ai."
+  "mcp.disconnectMessage": "Disconnect {name}? An editing session it holds stops right away. To use it again, connect again from claude.ai.",
+  "workspace.deleteBlockedTrash": "Empty the trash first"
 }

@@ -119,7 +119,9 @@ export function createMcpHandler(deps: {
     for (const [name, tool] of Object.entries(tools)) {
       server.registerTool(name, { description: tool.description, inputSchema: tool.input }, async (args: unknown) => {
         const r = await callTool(ctx, name, args);
-        return { content: [{ type: "text" as const, text: r.text }], isError: r.isError || undefined };
+        // structured copy of the result for clients that read it (objects only, per the MCP spec)
+        const structured = r.data && typeof r.data === "object" && !Array.isArray(r.data) ? (r.data as Record<string, unknown>) : undefined;
+        return { content: [{ type: "text" as const, text: r.text }], structuredContent: structured, isError: r.isError || undefined };
       });
     }
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

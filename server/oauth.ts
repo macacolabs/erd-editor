@@ -48,6 +48,16 @@ const registerByIp = createLimiter(20, 60 * 60_000);
 
 // ---------------- helpers ----------------
 
+/** true when `origin` (an Origin header) is the origin of `url` (scheme, host and port; case and default ports ignored) */
+export function sameOrigin(origin: string | undefined, url: string | null): boolean {
+  if (!origin || !url) return false;
+  try {
+    return new URL(origin).origin === new URL(url).origin;
+  } catch {
+    return false;
+  }
+}
+
 /** https anywhere, plain http only for a loopback host (native / local clients) */
 export function isAllowedRedirect(uri: unknown): uri is string {
   if (typeof uri !== "string" || uri.length > 2000) return false;
@@ -230,7 +240,8 @@ export function createOAuth(deps: OAuthDeps) {
         grant_types_supported: ["authorization_code", "refresh_token"],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
-        revocation_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+        revocation_endpoint_auth_methods_supported: ["none"],
+        authorization_response_iss_parameter_supported: true,
         scopes_supported: [...SCOPES],
         client_id_metadata_document_supported: true,
       },
@@ -243,9 +254,11 @@ export function createOAuth(deps: OAuthDeps) {
     registerByIp.hit(ip);
     let b: Record<string, unknown>;
     try {
-      b = JSON.parse(await readBody(req));
+      const parsed: unknown = JSON.parse(await readBody(req));
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+      b = parsed as Record<string, unknown>;
     } catch {
-      return oauthError(res, 400, "invalid_client_metadata", "body must be JSON");
+      return oauthError(res, 400, "invalid_client_metadata", "body must be a JSON object");
     }
     const uris = b.redirect_uris;
     if (!Array.isArray(uris) || !uris.length || uris.length > 10 || !uris.every(isAllowedRedirect))

@@ -102,7 +102,7 @@ export interface Collab {
   /** diagram deleted: drop everyone */
   closeRoom(id: number, reason?: string): void;
   /** re-check every connection's session and access; drops the ones that lost it. Returns how many. */
-  revalidate(): Promise<number>;
+  revalidate(scope?: { diagramId?: number; userId?: number }): Promise<number>;
   /** send a frame to everyone in an open room */
   notify(id: number, frame: unknown): void;
   /** drop connections that match (revoked share, ended session) */
@@ -519,10 +519,13 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       const room = open.get(id);
       if (room) broadcast(room, frame);
     },
-    async revalidate() {
+    async revalidate(scope = {}) {
       let n = 0;
-      for (const room of [...open.values()])
+      for (const room of [...open.values()]) {
+        // a targeted check (one diagram moved, one member removed) leaves everyone else alone
+        if (scope.diagramId !== undefined && room.id !== scope.diagramId) continue;
         for (const c of [...room.clients]) {
+          if (scope.userId !== undefined && c.user.id !== scope.userId) continue;
           let ok = false;
           try {
             const s = c.sessionHash
@@ -555,6 +558,7 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
             n++;
           }
         }
+      }
       if (n) log(`collab: revalidate dropped ${n} connection(s)`);
       return n;
     },

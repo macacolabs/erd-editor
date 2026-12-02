@@ -2,7 +2,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Db, Query } from "./db.ts";
 import type { EditLocks } from "./edit-locks.ts";
-import type { OAuth } from "./oauth.ts";
+import { sameOrigin, type OAuth } from "./oauth.ts";
 import {
   createSession,
   destroySession,
@@ -30,6 +30,9 @@ import { checkDiagramFile } from "../src/components/erd/file-format.ts";
 
 const MAX_BODY = 8 * 1024 * 1024;
 const USERNAME = /^[A-Za-z0-9_.-]{3,32}$/;
+
+/** PostgreSQL error code (pg and PGlite both expose it as `code`) */
+const pgCode = (e: unknown) => (typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : null);
 
 class HttpError extends Error {
   status: number;
@@ -147,14 +150,20 @@ const routes: [string, RegExp, Handler][] = [
       const exists = await c.db.query(`SELECT 1 FROM users WHERE lower(username) = lower($1)`, [username]);
       if (exists.length) throw new HttpError(409, "username_taken");
       const passwordHash = await hashPassword(password);
-      const user = await c.db.transaction(async (q) => {
+      const user = await c.db
+        .transaction(async (q) => {
         const [u] = await q<User>(`INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id, username`, [
           username,
           passwordHash,
         ]);
         await createPersonalWorkspace(q, u.id, u.username);
         return u;
-      });
+      })
+        .catch((e: unknown) => {
+          // two sign-ups with the same name at once: the loser gets the same answer as a later one
+          if (pgCode(e) === "23505") throw new HttpError(409, "username_taken");
+          throw e;
+        });
       return login(c, user);
     },
   ],
@@ -236,7 +245,7 @@ const routes: [string, RegExp, Handler][] = [
       if (src.kind === "team" && role !== "admin") throw new HttpError(403, "forbidden");
       const [row] = await c.db.query(`UPDATE diagrams SET workspace_id = $2 WHERE id = $1 RETURNING ${DIAGRAM_META}`, [id, to]);
       // members of the old workspace who have it open lose access now
-      await c.collab.revalidate();
+      await c.collab.revalidate({ diagramId: id });
       return row;
     },
   ],
@@ -251,10 +260,18 @@ const routes: [string, RegExp, Handler][] = [
       const checked = checkDiagramFile(b.data);
       if (!checked.ok) throw new HttpError(400, checked.code === "unsupported_version" ? "unsupported_version" : "invalid_document", checked.detail);
       const workspaceId = await workspaceParam(c, user.id, b.workspaceId);
-      const [row] = await c.db.query(
-        `INSERT INTO diagrams (owner_id, workspace_id, name, data) VALUES ($1, $2, $3, $4) RETURNING ${DIAGRAM_META}`,
-        [user.id, workspaceId, name, JSON.stringify(checked.file)],
-      );
+      const [row] = await c.db
+        .query(`INSERT INTO diagrams (owner_id, workspace_id, name, data) VALUES ($1, $2, $3, $4) RETURNING ${DIAGRAM_META}`, [
+          user.id,
+          workspaceId,
+          name,
+          JSON.stringify(checked.file),
+        ])
+        .catch((e: unknown) => {
+          // the workspace was deleted a moment ago
+          if (pgCode(e) === "23503") throw new HttpError(404, "not_found");
+          throw e;
+        });
       return row;
     },
   ],
@@ -559,7 +576,7 @@ function oauthRoutes(): [string, RegExp, Handler][] {
         const oauth = requireOAuth(c);
         const user = await c.user();
         // only the consent page of this app may answer (no cross-site form posts)
-        if (!c.req.headers.origin || c.req.headers.origin !== oauth.publicUrl()) throw new HttpError(403, "forbidden");
+        if (!sameOrigin(c.req.headers.origin, oauth.publicUrl())) throw new HttpError(403, "forbidden");
         const b = await c.body();
         try {
           return await oauth.consent.decide(String(b.request ?? ""), user, b.approve === true, b.scopes);
@@ -622,7 +639,8 @@ async function requireTeam(c: Ctx, idParam: string, need: WsRole | "any" = "any"
 
 const WS_LIST = `SELECT w.id, w.kind, w.name, m.role,
     (SELECT count(*)::int FROM workspace_members x WHERE x.workspace_id = w.id) AS "memberCount",
-    (SELECT count(*)::int FROM diagrams d WHERE d.workspace_id = w.id AND d.deleted_at IS NULL) AS "diagramCount"
+    (SELECT count(*)::int FROM diagrams d WHERE d.workspace_id = w.id AND d.deleted_at IS NULL) AS "diagramCount",
+    (SELECT count(*)::int FROM diagrams d WHERE d.workspace_id = w.id AND d.deleted_at IS NOT NULL) AS "trashCount"
   FROM workspaces w JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = $1`;
 const MEMBER_COLS = `m.user_id AS "userId", u.username, m.role, m.added_at AS "addedAt"`;
 
@@ -630,6 +648,12 @@ const MEMBER_COLS = `m.user_id AS "userId", u.username, m.role, m.added_at AS "a
  * Within a transaction: lock the team's admin rows and refuse when `userId` is the only admin
  * (so concurrent demotions or removals can never leave a team without one).
  */
+/** Within a transaction: the caller is still an admin (their role may have changed since the request began). */
+async function assertStillAdmin(q: Query, workspaceId: number, userId: number) {
+  const [r] = await q<{ role: string }>(`SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 FOR SHARE`, [workspaceId, userId]);
+  if (r?.role !== "admin") throw new HttpError(403, "forbidden");
+}
+
 async function guardLastAdmin(q: Query, workspaceId: number, userId: number) {
   const admins = await q<{ user_id: number }>(
     `SELECT user_id FROM workspace_members WHERE workspace_id = $1 AND role = 'admin' FOR UPDATE`,
@@ -680,10 +704,19 @@ function workspaceRoutes(): [string, RegExp, Handler][] {
       /^\/api\/workspaces\/([^/]+)$/,
       async (c) => {
         const w = await requireTeam(c, c.params[0], "admin");
-        // diagrams in the trash count too: they would otherwise be lost with the team
-        const left = await c.db.query(`SELECT 1 FROM diagrams WHERE workspace_id = $1 LIMIT 1`, [w.id]);
-        if (left.length) throw new HttpError(409, "not_empty");
-        await c.db.query(`DELETE FROM workspaces WHERE id = $1`, [w.id]);
+        // diagrams in the trash count too: they would otherwise be lost with the team. The row lock makes a
+        // diagram created at the same moment either land before this check or fail on the missing team.
+        await c.db
+          .transaction(async (q) => {
+            await q(`SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, [w.id]);
+            const left = await q(`SELECT 1 FROM diagrams WHERE workspace_id = $1 LIMIT 1`, [w.id]);
+            if (left.length) throw new HttpError(409, "not_empty");
+            await q(`DELETE FROM workspaces WHERE id = $1`, [w.id]);
+          })
+          .catch((e: unknown) => {
+            if (pgCode(e) === "23503") throw new HttpError(409, "not_empty");
+            throw e;
+          });
         return { ok: true };
       },
     ],
@@ -710,10 +743,14 @@ function workspaceRoutes(): [string, RegExp, Handler][] {
         if (!username) throw new HttpError(400, "invalid_input");
         const [u] = await c.db.query<{ id: number }>(`SELECT id FROM users WHERE lower(username) = lower($1)`, [username]);
         if (!u) throw new HttpError(404, "user_not_found");
-        const added = await c.db.query(
-          `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING user_id`,
-          [w.id, u.id, role],
-        );
+        const added = await c.db.transaction(async (q) => {
+          await assertStillAdmin(q, w.id, w.user.id);
+          return q(`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING user_id`, [
+            w.id,
+            u.id,
+            role,
+          ]);
+        });
         if (!added.length) throw new HttpError(409, "already_member");
         const [row] = await c.db.query(
           `SELECT ${MEMBER_COLS} FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 AND m.user_id = $2`,
@@ -730,6 +767,7 @@ function workspaceRoutes(): [string, RegExp, Handler][] {
         const target = intParam(c.params[1]);
         const role = wsRole((await c.body()).role);
         await c.db.transaction(async (q) => {
+          await assertStillAdmin(q, w.id, w.user.id);
           if (role === "member") await guardLastAdmin(q, w.id, target);
           const rows = await q(`UPDATE workspace_members SET role = $3 WHERE workspace_id = $1 AND user_id = $2 RETURNING user_id`, [w.id, target, role]);
           if (!rows.length) throw new HttpError(404, "not_found");
@@ -748,6 +786,7 @@ function workspaceRoutes(): [string, RegExp, Handler][] {
         // an admin may also revoke every editor link of the team (links someone else made can be copied)
         const allEditorLinks = w.role === "admin" && queryParam(c, "revokeEditorLinks") === "1";
         const revoked = await c.db.transaction(async (q) => {
+          if (target !== w.user.id) await assertStillAdmin(q, w.id, w.user.id);
           await guardLastAdmin(q, w.id, target);
           const rows = await q(`DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 RETURNING user_id`, [w.id, target]);
           if (!rows.length) throw new HttpError(404, "not_found");
@@ -765,7 +804,7 @@ function workspaceRoutes(): [string, RegExp, Handler][] {
           c.collab.dropClients((x) => x.shareId !== null && ids.has(x.shareId), "share link revoked");
         }
         // open editors of the removed member lose access now, not at the next periodic check
-        await c.collab.revalidate();
+        await c.collab.revalidate({ userId: target });
         return { ok: true };
       },
     ],

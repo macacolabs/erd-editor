@@ -391,20 +391,23 @@ const writeTools: Record<string, Tool> = {
     },
   },
   create_diagram: {
-    description: "Create an empty diagram (in your personal workspace unless workspace_id names a team). Returns diagram_id and an edit_token for it.",
+    description:
+      "Create a diagram (in your personal workspace unless workspace_id names a team), empty or from CREATE TABLE statements in ddl. Returns diagram_id and an edit_token for it.",
     write: true,
-    input: { name: z.string().min(1).max(200), workspace_id: z.number().int().positive().optional() },
-    async run(ctx, a: { name: string; workspace_id?: number }) {
+    input: { name: z.string().min(1).max(200), workspace_id: z.number().int().positive().optional(), ddl: z.string().min(1).max(500_000).optional() },
+    async run(ctx, a: { name: string; workspace_id?: number; ddl?: string }) {
       const workspaceId = a.workspace_id ?? (await personalWorkspaceId(ctx.db.query, ctx.user.id));
       if (!(await workspaceRole(ctx.db, ctx.user.id, workspaceId))) throw new ToolError(`workspace ${workspaceId} not found or you are not a member`);
-      const empty = { version: FILE_VERSION, entities: [], relationships: [], memos: [] };
+      const empty: Doc = { entities: [], relationships: [], nodePositions: {}, memos: [] };
+      const start = a.ddl ? applyDdl(empty, a.ddl) : null;
+      const file = start ? toFile(start.doc as unknown as EditorDoc) : { version: FILE_VERSION, entities: [], relationships: [], memos: [] };
       const [row] = await ctx.db.query<{ id: number }>(
         `INSERT INTO diagrams (owner_id, workspace_id, name, data) VALUES ($1, $2, $3, $4) RETURNING id`,
-        [ctx.user.id, workspaceId, a.name.trim(), JSON.stringify(empty)],
+        [ctx.user.id, workspaceId, a.name.trim(), JSON.stringify(file)],
       );
       const r = locksOf(ctx).start(row.id, holderOf(ctx));
       if (!r.ok) throw new ToolError("could not lock the new diagram");
-      return ok(`created diagram ${row.id} "${a.name.trim()}"`, { diagram_id: row.id, edit_token: r.token });
+      return ok(`created diagram ${row.id} "${a.name.trim()}"${start ? `: ${start.summary}` : ""}`, { diagram_id: row.id, edit_token: r.token });
     },
   },
   add_entity: {

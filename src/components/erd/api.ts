@@ -50,6 +50,8 @@ export interface Workspace {
   role: WorkspaceRole;
   memberCount: number;
   diagramCount: number;
+  /** diagrams of this workspace in the trash (a team can be deleted only when both counts are 0) */
+  trashCount: number;
 }
 export interface WorkspaceMember {
   userId: number;

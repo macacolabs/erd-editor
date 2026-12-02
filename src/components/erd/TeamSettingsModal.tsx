@@ -207,8 +207,10 @@ export function TeamSettingsModal() {
             <span className="flex-1" />
             {isAdmin && (
               <>
-                {team.diagramCount > 0 && <span className="text-[11px] text-on-surface-variant">{t("workspace.deleteBlocked")}</span>}
-                <button className={dangerBtn} onClick={() => void remove()} disabled={busy || team.diagramCount > 0}>
+                {team.diagramCount + team.trashCount > 0 && (
+                  <span className="text-[11px] text-on-surface-variant">{t(team.diagramCount > 0 ? "workspace.deleteBlocked" : "workspace.deleteBlockedTrash")}</span>
+                )}
+                <button className={dangerBtn} onClick={() => void remove()} disabled={busy || team.diagramCount + team.trashCount > 0}>
                   {t("workspace.delete")}
                 </button>
               </>

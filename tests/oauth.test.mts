@@ -77,6 +77,20 @@ assert.equal(asm.revocation_endpoint, `${base}/oauth/revoke`);
 assert.deepEqual(asm.code_challenge_methods_supported, ["S256"]);
 assert.deepEqual(asm.response_types_supported, ["code"]);
 assert.equal(asm.client_id_metadata_document_supported, true);
+assert.equal(asm.authorization_response_iss_parameter_supported, true, "iss is sent with every redirect");
+assert.deepEqual(asm.revocation_endpoint_auth_methods_supported, ["none"], "revocation does not authenticate clients");
+for (const body of ["null", "[]", "42"]) {
+  const r = await fetch(`${base}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body });
+  assert.equal(r.status, 400, `register with ${body}`);
+}
+{
+  const { sameOrigin } = await import(`${root}/server/oauth.ts`);
+  assert.equal(sameOrigin("https://erd.example.com", "https://ERD.example.com:443/"), true);
+  assert.equal(sameOrigin("https://erd.example.com", "https://erd.example.com/sub"), true);
+  assert.equal(sameOrigin("https://erd.example.com", "http://erd.example.com"), false);
+  assert.equal(sameOrigin("https://erd.example.com", "https://evil.example"), false);
+  assert.equal(sameOrigin(undefined, "https://erd.example.com"), false);
+}
 
 // ---- dynamic client registration ----
 const CB = "https://claude.ai/api/mcp/auth_callback";

@@ -207,6 +207,11 @@ assert.match((await callTool(ctx(A), "add_memo", { diagram_id: td, edit_token: t
   await callTool(ctx(A), "finish_editing", { diagram_id: td, edit_token: t4 });
 }
 // create_diagram hands out a lock on the new diagram
+const fromDdl = await callTool(ctx(B), "create_diagram", { name: "DDL에서", ddl: "CREATE TABLE a (id INT PRIMARY KEY); CREATE TABLE b (id INT PRIMARY KEY, a_id INT REFERENCES a(id));" });
+assert.equal(fromDdl.isError ?? false, false, fromDdl.text);
+const ddlDoc = (await collab.current(fromDdl.data.diagram_id))!.doc as any;
+assert.deepEqual(ddlDoc.entities.map((e: any) => e.name).sort(), ["a", "b"], "a diagram can start from DDL");
+assert.equal(ddlDoc.relationships.length, 1);
 const cd = await callTool(ctx(B), "create_diagram", { name: "새 ERD", workspace_id: team.id });
 assert.equal(cd.isError ?? false, false, cd.text);
 assert.equal((await callTool(ctx(B), "add_entity", { diagram_id: cd.data.diagram_id, edit_token: cd.data.edit_token, name: "t" })).isError ?? false, false);

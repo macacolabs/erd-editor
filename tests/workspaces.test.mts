@@ -246,6 +246,31 @@ assert.equal((await call(bob, "GET", `/api/shared/${viewLink.token}`)).body.role
 await call(alice, "POST", `/api/diagrams/${td.id}/move`, { workspaceId: alicePersonal });
 assert.equal((await call(carol, "GET", `/api/shared/${viewLink.token}`)).status, 200);
 
+// ---- races answer with proper codes, never 500 ----
+{
+  const same = await Promise.all([
+    call({}, "POST", "/api/auth/register", { username: "racer1", password: "secret11" }),
+    call({}, "POST", "/api/auth/register", { username: "racer1", password: "secret11" }),
+  ]);
+  assert.deepEqual(same.map((r) => r.status).sort(), [200, 409], "losing a registration race is username_taken");
+  const t4 = (await call(alice, "POST", "/api/workspaces", { name: "삭제경쟁" })).body;
+  const [del, made] = await Promise.all([
+    call(alice, "DELETE", `/api/workspaces/${t4.id}`),
+    call(alice, "POST", "/api/diagrams", { name: "끼어들기", data: file, workspaceId: t4.id }),
+  ]);
+  assert.ok(del.status !== 500 && made.status !== 500, `delete ${del.status}, create ${made.status}`);
+  assert.ok((del.status === 200) !== (made.status === 200), "exactly one of them wins");
+}
+// the team list says how many diagrams sit in the trash (deleting a team needs both at zero)
+{
+  const t5 = (await call(alice, "POST", "/api/workspaces", { name: "휴지통팀" })).body;
+  const d5 = (await call(alice, "POST", "/api/diagrams", { name: "버림", data: file, workspaceId: t5.id })).body;
+  await call(alice, "DELETE", `/api/diagrams/${d5.id}`);
+  const row = (await call(alice, "GET", "/api/workspaces")).body.find((w: { id: number }) => w.id === t5.id);
+  assert.equal(row.diagramCount, 0);
+  assert.equal(row.trashCount, 1);
+}
+
 // ---- removal while a join is still loading the room: the join must not slip through ----
 {
   const t3 = (await call(alice, "POST", "/api/workspaces", { name: "경쟁" })).body;

@@ -72,6 +72,7 @@ for (const n of ["list_diagrams", "get_diagram", "start_editing", "add_entity", 
 assert.ok(list.result.tools.find((t: { name: string }) => t.name === "add_entity").inputSchema.properties.edit_token, "schemas are published");
 const got = await (await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_diagrams", arguments: {} } })).json();
 assert.equal(got.result.isError ?? false, false);
+assert.ok(Array.isArray(got.result.structuredContent?.workspaces), "structured result alongside the text");
 assert.match(got.result.content[0].text, /1 diagram/);
 const failed = await (await rpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "get_diagram", arguments: { diagram_id: 999 } } })).json();
 assert.equal(failed.result.isError, true, "tool errors come back as results");

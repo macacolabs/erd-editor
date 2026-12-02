@@ -211,7 +211,12 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   dirty: false,
   saving: false,
   activeSampleKey: null,
-  fetchList: async () => set({ list: await api.listDiagrams(currentWorkspaceId()) }),
+  fetchList: async () => {
+    const ws = currentWorkspaceId();
+    const list = await api.listDiagrams(ws);
+    // switching quickly: an older answer must not replace the list of the workspace now selected
+    if (currentWorkspaceId() === ws) set({ list });
+  },
   confirmDiscard: async () => {
     if (!get().dirty) return true;
     const t = getT();
