@@ -122,6 +122,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
   select: async (id) => {
     if (get().currentId === id) return;
+    // a team joined since the list was loaded (e.g. following a diagram into it): reload first
+    if (!get().list.some((w) => w.id === id)) {
+      await get().refresh();
+      if (!get().list.some((w) => w.id === id)) return;
+    }
     localStorage.setItem(LS_WORKSPACE, String(id));
     set({ currentId: id });
     await useDiagramStore.getState().fetchList();
@@ -424,6 +429,13 @@ useErdStore.subscribe((s, prev) => {
     if (d.activeSampleKey) patch.activeSampleKey = null;
     if (Object.keys(patch).length) useDiagramStore.setState(patch);
   }
+});
+
+// Access to the open diagram ended (removed from its team, diagram moved out, link revoked): the workspace list
+// and the explorer may be stale, so reload both.
+useCollabStore.subscribe((c, prev) => {
+  if (c.notice !== prev.notice && c.notice?.code === "forbidden" && useAuthStore.getState().status === "authed")
+    void loadWorkspaceAndList();
 });
 
 // Keep the version the editor is based on, for REST saves that must not overwrite newer server state.
