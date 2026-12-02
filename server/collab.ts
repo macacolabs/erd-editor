@@ -355,7 +355,18 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
     void maybeRetire(room).catch((e: Error) => log(`collab: retire failed: ${e.message}`));
   }
 
-  async function accept(ws: WebSocket, req: IncomingMessage, id: number, share: string | null) {
+  /**
+   * `early`: frames that arrived while the session and room were being looked up (a client sends "hello" as soon as
+   * the socket opens); `buffer` is the listener that collected them. They are replayed once the client is set up.
+   */
+  async function accept(
+    ws: WebSocket,
+    req: IncomingMessage,
+    id: number,
+    share: string | null,
+    early: string[],
+    buffer: (data: unknown) => void,
+  ) {
     const user = await userFromRequest(db, req);
     const access = user ? await diagramRole(db, user, id, share) : null;
     if (!user || !access) {
@@ -384,7 +395,10 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
     room.clients.add(client);
     alive.set(ws, true);
     ws.on("pong", () => alive.set(ws, true));
+    // swap the buffering listener for the real one, then handle what was buffered, in order
+    ws.off("message", buffer);
     ws.on("message", (data) => onMessage(room, client, data.toString()));
+    for (const frame of early.splice(0)) onMessage(room, client, frame);
     ws.on("close", () => leave(room, client));
     ws.on("error", () => ws.close());
     setTimeout(() => {
@@ -413,7 +427,13 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       const id = Number(m[1]);
       const share = url.searchParams.get("share");
       wss.handleUpgrade(req, socket, head, (ws) => {
-        accept(ws, req, id, share).catch((e: Error) => {
+        // listen right away: frames sent before accept() finishes would otherwise be dropped
+        const early: string[] = [];
+        const buffer = (data: unknown) => {
+          if (early.length < 100) early.push(String(data));
+        };
+        ws.on("message", buffer);
+        accept(ws, req, id, share, early, buffer).catch((e: Error) => {
           log(`collab: join failed: ${e.message}`);
           ws.close(1011, "server error");
         });

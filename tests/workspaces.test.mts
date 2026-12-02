@@ -174,7 +174,7 @@ assert.equal((await call(alice, "GET", `/api/diagrams/${td.id}/versions`)).statu
 assert.equal((await call(alice, "GET", `/api/diagrams/${td.id}/shares`)).status, 200);
 // collaboration: a teammate joins with full rights, an outsider is refused
 const sAlice = await join(alice, td.id);
-assert.equal(sAlice.init?.you.role, "owner");
+assert.equal(sAlice.init?.you.role, "owner", `frames: ${JSON.stringify(sAlice.frames)} closed: ${sAlice.isClosed()}`);
 const sCarol = await join(carol, td.id);
 assert.ok(sCarol.frames.some((f) => f.type === "error" && f.code === "forbidden"));
 sAlice.ws.close();
