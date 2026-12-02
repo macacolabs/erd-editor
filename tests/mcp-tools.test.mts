@@ -150,6 +150,8 @@ for (let i = 0; i < 100 && !watcher.frames.some((f) => f.type === "nack"); i++) 
 assert.equal(watcher.frames.find((f) => f.type === "nack").code, "locked");
 assert.ok(!(await collab.current(td))!.doc.entities.some((e: any) => e.name === "renamed"), "nothing half-applied");
 assert.equal((await call(bob, "PUT", `/api/diagrams/${td}`, { data: file })).status, 423);
+const versionsNow = (await call(bob, "GET", `/api/diagrams/${td}/versions`)).body;
+assert.equal((await call(bob, "POST", `/api/diagrams/${td}/versions/${versionsNow[0].id}/restore`)).status, 423, "restoring a version waits for Claude too");
 const late = await join(bob, td);
 assert.equal(late.init.lock.holder.username, "alice1", "editors joining later see the lock");
 // the stop button

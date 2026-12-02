@@ -430,6 +430,8 @@ const routes: [string, RegExp, Handler][] = [
     /^\/api\/diagrams\/([^/]+)\/versions\/([^/]+)\/restore$/,
     async (c) => {
       const { id, user } = await diagramIn(c, c.params[0]);
+      // replacing the document under Claude's feet would derail its session: wait for it like any save
+      if (c.locks?.current(id)) throw new HttpError(423, "locked");
       const [v] = await c.db.query<{ data: unknown; version: string }>(
         `SELECT data, version FROM diagram_versions WHERE id = $1 AND diagram_id = $2`,
         [intParam(c.params[1]), id],

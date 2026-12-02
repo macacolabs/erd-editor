@@ -287,6 +287,52 @@ assert.equal((await fetch(`${base}/oauth/revoke`, { method: "POST", headers: { "
   assert.equal((await mcpCall(raw, "list_diagrams", {})).status, 401);
 }
 
+// ---- limits for an internet-facing server ----
+{
+  let fetches = 0;
+  let base2 = "";
+  const small = createOAuth({
+    db,
+    collab,
+    publicUrl: () => base2,
+    now: () => clock,
+    limits: { authorizePerMin: 5, tokenPerMin: 3, maxPending: 2 },
+    fetchMetadata: async () => {
+      fetches++;
+      throw new Error("unreachable");
+    },
+  });
+  const s2 = createServer((req, res) => void small.handle(req, res).then((h: boolean) => { if (!h) { res.statusCode = 404; res.end(); } }));
+  await new Promise<void>((r) => s2.listen(0, r));
+  base2 = `http://127.0.0.1:${(s2.address() as { port: number }).port}`;
+  const reg2 = await (await fetch(`${base2}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [CB] }) })).json();
+  const auth2 = (o: Record<string, string> = {}) =>
+    fetch(`${base2}/oauth/authorize?${new URLSearchParams({ response_type: "code", client_id: reg2.client_id, redirect_uri: CB, code_challenge: "a".repeat(43), code_challenge_method: "S256", ...o })}`, { redirect: "manual" });
+  assert.match((await auth2({ state: "x".repeat(2000) })).headers.get("location") ?? "", /error=invalid_request/, "oversized state refused");
+  assert.equal((await auth2()).status, 302);
+  assert.equal((await auth2()).status, 302);
+  assert.equal((await auth2()).status, 503, "waiting consent requests are capped");
+  assert.equal((await auth2()).status, 503);
+  assert.equal((await auth2()).status, 429, "authorize is rate limited per address");
+  const tokenCall = () => fetch(`${base2}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "x", client_id: reg2.client_id }) });
+  for (let i = 0; i < 3; i++) assert.notEqual((await tokenCall()).status, 429);
+  assert.equal((await tokenCall()).status, 429, "token endpoint is rate limited per address");
+  // a client ID metadata document that fails to load is not fetched again right away
+  assert.equal(await small.clients.resolve("https://nowhere.example/m.json"), null);
+  assert.equal(await small.clients.resolve("https://nowhere.example/m.json"), null);
+  assert.equal(fetches, 1);
+  s2.close();
+}
+// behind a proxy the client address is the entry the proxy appended (the last one), not one the client wrote
+{
+  const { clientIp } = await import(`${root}/server/rate-limit.ts`);
+  const saved = process.env.TRUST_PROXY;
+  process.env.TRUST_PROXY = "1";
+  assert.equal(clientIp({ "x-forwarded-for": "6.6.6.6, 203.0.113.7" }, "127.0.0.1"), "203.0.113.7");
+  assert.equal(clientIp({ "x-forwarded-for": "203.0.113.7" }, "127.0.0.1"), "203.0.113.7");
+  process.env.TRUST_PROXY = saved;
+}
+
 await collab.shutdown();
 server.close();
 await db.close();

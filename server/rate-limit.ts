@@ -37,12 +37,15 @@ export function createLimiter(max: number, windowMs: number, now: () => number =
   };
 }
 
-/** Client address, honouring X-Forwarded-For only when TRUST_PROXY=1 (behind a reverse proxy). */
+/**
+ * Client address, honouring X-Forwarded-For only when TRUST_PROXY=1 (behind a reverse proxy). The last entry is
+ * the one our proxy appended; earlier entries are whatever the client chose to send.
+ */
 export function clientIp(headers: Record<string, string | string[] | undefined>, socketAddr: string | undefined): string {
   if (process.env.TRUST_PROXY === "1") {
     const xff = headers["x-forwarded-for"];
-    const first = (Array.isArray(xff) ? xff[0] : xff)?.split(",")[0]?.trim();
-    if (first) return first;
+    const last = (Array.isArray(xff) ? xff[xff.length - 1] : xff)?.split(",").pop()?.trim();
+    if (last) return last;
   }
   return socketAddr ?? "unknown";
 }

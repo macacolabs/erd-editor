@@ -77,7 +77,8 @@ DATABASE_URL=postgres://postgres:erd@localhost:5432/erd npm run dev
 
 - **claude.ai 웹**: 설정 → 커넥터 → 사용자 지정 커넥터 추가에 `${PUBLIC_URL}/mcp`를 넣습니다. 열리는 창에서 ERD 편집기 계정으로 로그인하고
   허용하면 연결됩니다(OAuth, 보기 전용으로도 허용 가능). 연결된 앱은 MCP 연결 창에서 끊을 수 있습니다. claude.ai가 접속해야 하므로
-  `PUBLIC_URL`은 인터넷에서 443 포트로 열려 있어야 합니다.
+  `PUBLIC_URL`은 인터넷에서 443 포트로 열려 있어야 합니다. 프록시(예: `tailscale funnel`) 뒤에서는 `TRUST_PROXY=1`을 꼭 설정하세요.
+  그래야 OAuth·로그인 시도 제한이 접속자마다 따로 적용됩니다(설정하지 않으면 모든 접속자가 프록시 주소 하나로 보입니다).
 - **Claude Code / Desktop**: MCP 연결 창에서 토큰을 발급해 표시되는 `claude mcp add …` 명령을 실행합니다.
 
 Claude는 내 개인 공간과 소속 팀의 다이어그램을 다룹니다. 편집하려면 먼저 `start_editing`으로 그 다이어그램을 잠그고, 잠긴 동안에는

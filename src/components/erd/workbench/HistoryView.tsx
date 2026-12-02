@@ -30,6 +30,8 @@ function Versions({ diagramId }: { diagramId: number }) {
   const tick = useCollabStore((s) => s.versionsTick);
   const [list, setList] = useState<DiagramVersion[] | null>(null);
   const [busy, setBusy] = useState(false);
+  // no restore while Claude edits the diagram (the server answers 423 then)
+  const locked = useCollabStore((s) => s.lock !== null);
   const reload = useCallback(() => {
     api
       .listVersions(diagramId)
@@ -116,7 +118,7 @@ function Versions({ diagramId }: { diagramId: number }) {
             <button className={`${btn} opacity-0 group-hover:opacity-100 focus:opacity-100`} onClick={() => void compare(v)} data-testid="history-compare">
               {t("history.compare")}
             </button>
-            <button className={`${btn} opacity-0 group-hover:opacity-100 focus:opacity-100`} onClick={() => void restore(v)} disabled={busy}>
+            <button className={`${btn} opacity-0 group-hover:opacity-100 focus:opacity-100`} onClick={() => void restore(v)} disabled={busy || locked}>
               {t("history.restore")}
             </button>
           </div>

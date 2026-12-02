@@ -31,7 +31,13 @@ export interface OAuthDeps {
   /** fetches a client ID metadata document (injectable for tests); the default refuses non-public addresses */
   fetchMetadata?: (url: string) => Promise<unknown>;
   now?: () => number;
+  /** abuse limits for an internet-facing server (defaults: 60 authorize and 60 token calls per minute per address, 1000 waiting consents) */
+  limits?: { authorizePerMin?: number; tokenPerMin?: number; maxPending?: number };
 }
+
+/** a client ID metadata document that failed to load is not fetched again for this long */
+const CIMD_FAILURE_TTL_MS = 5 * 60_000;
+const MAX_STATE = 1024;
 
 const CIMD_TTL_MS = 24 * 3600_000;
 const MAX_METADATA_BYTES = 64 * 1024;
@@ -126,6 +132,18 @@ export function createOAuth(deps: OAuthDeps) {
   const { db } = deps;
   const now = deps.now ?? Date.now;
   const fetchMetadata = deps.fetchMetadata ?? fetchPublicJson;
+  const authorizeByIp = createLimiter(deps.limits?.authorizePerMin ?? 60, 60_000, now);
+  const tokenByIp = createLimiter(deps.limits?.tokenPerMin ?? 60, 60_000, now);
+  const maxPending = deps.limits?.maxPending ?? 1000;
+  /** CIMD URL → until when a failed fetch is remembered */
+  const cimdFailures = new Map<string, number>();
+  /** count a call against `limiter` for this address; false = over the limit */
+  const allow = (limiter: ReturnType<typeof createLimiter>, req: IncomingMessage) => {
+    const ip = clientIp(req.headers, req.socket.remoteAddress);
+    if (!limiter.allowed(ip)) return false;
+    limiter.hit(ip);
+    return true;
+  };
 
   const rowToClient = (r: { id: string; kind: "dcr" | "cimd"; name: string; redirect_uris: string[]; secret_hash: string | null }): OAuthClient => ({
     id: r.id,
@@ -144,15 +162,25 @@ export function createOAuth(deps: OAuthDeps) {
     );
     if (row && (row.kind === "dcr" || (row.fetched_at && now() - new Date(row.fetched_at).getTime() < CIMD_TTL_MS))) return rowToClient(row);
     if (!clientId.startsWith("https://")) return null;
+    // a document that failed recently is not fetched again (each attempt is an outbound request)
+    const failedUntil = cimdFailures.get(clientId);
+    if (failedUntil !== undefined && failedUntil > now()) return row ? rowToClient(row) : null;
+    const failed = () => {
+      if (cimdFailures.size > 10_000) cimdFailures.clear();
+      cimdFailures.set(clientId, now() + CIMD_FAILURE_TTL_MS);
+      return row ? rowToClient(row) : null;
+    };
     let doc: unknown;
     try {
       doc = await fetchMetadata(clientId);
     } catch {
-      return row ? rowToClient(row) : null;
+      return failed();
     }
     const d = doc as { client_id?: unknown; client_name?: unknown; redirect_uris?: unknown };
-    if (!d || d.client_id !== clientId || !Array.isArray(d.redirect_uris) || !d.redirect_uris.length || !d.redirect_uris.every(isAllowedRedirect))
+    if (!d || d.client_id !== clientId || !Array.isArray(d.redirect_uris) || !d.redirect_uris.length || !d.redirect_uris.every(isAllowedRedirect)) {
+      failed();
       return null;
+    }
     const name = typeof d.client_name === "string" && d.client_name.trim() ? d.client_name.trim().slice(0, 200) : new URL(clientId).host;
     const [saved] = await db.query<{ id: string; kind: "dcr" | "cimd"; name: string; redirect_uris: string[]; secret_hash: string | null }>(
       `INSERT INTO oauth_clients (id, kind, name, redirect_uris, metadata, fetched_at) VALUES ($1, 'cimd', $2, $3, $4, $5)
@@ -240,8 +268,8 @@ export function createOAuth(deps: OAuthDeps) {
     for (const [id, p] of pending) if (p.expiresAt <= now()) pending.delete(id);
   };
 
-  const errorPage = (res: ServerResponse, message: string) => {
-    res.writeHead(400, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  const errorPage = (res: ServerResponse, message: string, status = 400) => {
+    res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(
       `<!doctype html><meta charset="utf-8"><title>Authorization error</title><body style="font-family:sans-serif;padding:2rem"><h1>Cannot connect</h1><p>${message
         .replace(/&/g, "&amp;")
@@ -256,6 +284,7 @@ export function createOAuth(deps: OAuthDeps) {
   };
 
   async function authorize(req: IncomingMessage, res: ServerResponse, base: string) {
+    if (!allow(authorizeByIp, req)) return send(res, 429, { error: "too_many_requests" });
     const q = new URL(req.url ?? "/", "http://localhost").searchParams;
     const clientId = q.get("client_id") ?? "";
     const client = await resolveClient(clientId);
@@ -263,11 +292,14 @@ export function createOAuth(deps: OAuthDeps) {
     if (!client) return errorPage(res, "Unknown client. Add the connector again.");
     const redirectUri = q.get("redirect_uri") ?? (client.redirectUris.length === 1 ? client.redirectUris[0] : "");
     if (!client.redirectUris.includes(redirectUri)) return errorPage(res, "The redirect address does not belong to this client.");
-    const state = q.get("state");
+    const rawState = q.get("state");
+    // a huge state is not echoed back or kept
+    const state = rawState !== null && rawState.length > MAX_STATE ? null : rawState;
     const back = (error: string, description: string) => {
       res.writeHead(302, { location: withParams(redirectUri, { error, error_description: description, state, iss: base }), "cache-control": "no-store" });
       res.end();
     };
+    if (state === null && rawState !== null) return back("invalid_request", `state longer than ${MAX_STATE} characters`);
     if (q.get("response_type") !== "code") return back("unsupported_response_type", "only response_type=code");
     const challenge = q.get("code_challenge") ?? "";
     if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge))
@@ -278,6 +310,8 @@ export function createOAuth(deps: OAuthDeps) {
     if (!requested.every((s) => (SCOPES as readonly string[]).includes(s))) return back("invalid_scope", `scopes: ${SCOPES.join(" ")}`);
     const scopes = SCOPES.filter((s) => s === "erd:read" || requested.includes(s));
     prune();
+    // consent requests wait in memory: refuse new ones rather than grow without bound
+    if (pending.size >= maxPending) return errorPage(res, "Too many sign-in requests are waiting. Try again in a few minutes.", 503);
     const id = randomToken(24);
     pending.set(id, { client, redirectUri, codeChallenge: challenge, state, scopes, resource: `${base}/mcp`, expiresAt: now() + 10 * 60_000 });
     res.writeHead(302, { location: `/oauth/consent?request=${encodeURIComponent(id)}`, "cache-control": "no-store" });
@@ -366,6 +400,7 @@ export function createOAuth(deps: OAuthDeps) {
   }
 
   async function tokenEndpoint(req: IncomingMessage, res: ServerResponse) {
+    if (!allow(tokenByIp, req)) return oauthError(res, 429, "too_many_requests");
     let f: Record<string, string>;
     try {
       f = await parseForm(req);
@@ -424,6 +459,7 @@ export function createOAuth(deps: OAuthDeps) {
   }
 
   async function revokeEndpoint(req: IncomingMessage, res: ServerResponse) {
+    if (!allow(tokenByIp, req)) return oauthError(res, 429, "too_many_requests");
     let f: Record<string, string> = {};
     try {
       f = await parseForm(req);
