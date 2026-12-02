@@ -49,3 +49,5 @@ temp/
 # Local database (PGlite)
 /data/
 .idea
+# server logs
+logs/
