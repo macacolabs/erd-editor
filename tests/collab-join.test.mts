@@ -43,6 +43,21 @@ for (let i = 0; i < 300 && !frames.some((f) => f.type === "init"); i++) await sl
 assert.ok(frames.some((f) => f.type === "init"), "hello sent right after open is answered with init");
 
 ws.close();
+
+// frames buffered before the session is checked are capped by size: an unauthenticated client cannot make the
+// server hold more than one maximum-size frame while it waits for the database
+// a made-up session cookie makes the server wait for the (slow) session lookup
+const flood = new WebSocket(`ws://127.0.0.1:${port}/ws/diagram/${d.id}`, { headers: { cookie: "erd_sid=not-a-real-session" } });
+let floodClose: number | null = null;
+flood.on("close", (code: number) => (floodClose = code));
+flood.on("error", () => {});
+await new Promise<void>((r) => flood.on("open", () => r()));
+const chunk = "x".repeat(5 * 1024 * 1024);
+flood.send(chunk);
+flood.send(chunk);
+for (let i = 0; i < 300 && floodClose === null; i++) await sleep(10);
+assert.equal(floodClose, 1009, "connection closed as 'message too big' once the pre-setup buffer is full");
+
 await collab.shutdown();
 server.close();
 await db.close();

@@ -428,9 +428,19 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       const share = url.searchParams.get("share");
       wss.handleUpgrade(req, socket, head, (ws) => {
         // listen right away: frames sent before accept() finishes would otherwise be dropped
+        // capped by size: before the session is checked, anyone can send; one full-size frame (a hello with its
+        // pending ops) is all a well-behaved client sends at this point
         const early: string[] = [];
+        let earlyBytes = 0;
         const buffer = (data: unknown) => {
-          if (early.length < 100) early.push(String(data));
+          const frame = String(data);
+          earlyBytes += Buffer.byteLength(frame);
+          if (earlyBytes > MAX_FRAME) {
+            early.length = 0;
+            ws.close(1009, "too much data before setup");
+            return;
+          }
+          early.push(frame);
         };
         ws.on("message", buffer);
         accept(ws, req, id, share, early, buffer).catch((e: Error) => {
