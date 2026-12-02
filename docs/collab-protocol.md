@@ -33,19 +33,24 @@ One Node process serves Next.js,
 
 ## REST
 
+Every diagram belongs to a workspace: each account has a personal one, and teams have members with the role
+`admin` or `member`. Members of a diagram's workspace may open, edit, trash, restore and share it; admins also
+purge from the trash, manage members and take diagrams out of the team. Other users get `404` for its routes.
+
 | Method & path | Body | 2xx response | Errors |
 |---|---|---|---|
-| `POST /api/auth/register` | `{username, password}` | `{id, username}` + cookie | 400 `invalid_input` (username 3–32 of `[A-Za-z0-9_.-]`, password ≥ 8), 409 `username_taken`, 429 `too_many_attempts` (10 per hour per IP) |
+| `POST /api/auth/register` | `{username, password}` | `{id, username}` + cookie; creates the personal workspace | 400 `invalid_input` (username 3–32 of `[A-Za-z0-9_.-]`, password ≥ 8), 409 `username_taken`, 429 `too_many_attempts` (10 per hour per IP) |
 | `POST /api/auth/login` | `{username, password}` | `{id, username}` + cookie | 401 `invalid_credentials`, 429 `too_many_attempts` (10 failures / 15 min per account, 30 per IP; `Retry-After`) |
 | `POST /api/auth/logout` | – | `{ok: true}` (cookie cleared); open WebSockets of that session are closed | |
 | `GET /api/auth/me` | – | `{id, username}` | 401 `unauthorized` |
-| `GET /api/diagrams` | – | `[{id, name, created_at, updated_at}]` own, newest first | 401 |
-| `GET /api/diagrams/:id` | – | `{id, name, data, version, created_at, updated_at}` live document (owner only) | 401, 404 `not_found` |
-| `POST /api/diagrams` | `{name, data}` | `{id, name, created_at, updated_at}` | 400, 401 |
+| `GET /api/diagrams?workspace=:wid` | – | `[{id, name, created_at, updated_at, workspace_id, owner_name}]` of that workspace (default: personal), newest first | 401, 404 (not a member) |
+| `GET /api/diagrams/:id` | – | `{id, name, data, version, created_at, updated_at}` live document, plus `workspace_id` (workspace members) | 401, 404 `not_found` |
+| `POST /api/diagrams` | `{name, data, workspaceId?}` | `{id, name, created_at, updated_at, workspace_id}` (default: personal workspace) | 400, 401, 404 |
+| `POST /api/diagrams/:id/move` | `{workspaceId}` | diagram meta; members of the old workspace who have it open are disconnected | 401, 403 `forbidden` (taking it out of a team needs that team's admin), 404 |
 | `PUT /api/diagrams/:id` | `{data, name?, baseVersion?}` | `{id, name, updated_at, version}` | 400 (invalid document), 401, 404, 409 `version_conflict` |
 | `PATCH /api/diagrams/:id` | `{name}` | `{id, name, updated_at}` | 401, 404 |
 | `DELETE /api/diagrams/:id` | – | `{ok: true}`; moves it to the trash, closes its room | 401, 404 |
-| `GET /api/diagrams/:id/shares` | – | `[{id, token, label, role, created_at, last_used_at, expires_at}]` active (not revoked, not expired) | 401, 404 |
+| `GET /api/diagrams/:id/shares` | – | `[{id, token, label, role, created_at, last_used_at, expires_at, created_by_name}]` active (not revoked, not expired) | 401, 404 |
 | `POST /api/diagrams/:id/shares` | `{role: "viewer"\|"editor", label?, expiresInDays?: 1..365}` | the new link | 400, 401, 404 |
 | `DELETE /api/diagrams/:id/shares/:shareId` | – | `{ok: true}`; connections opened with that link are closed at once | 401, 404 |
 | `GET /api/shared/:token` | – | `{id, name, role, data}`; marks `last_used_at` | 401 `unauthorized` (login required), 403 `invalid_or_revoked_share` |
@@ -56,9 +61,17 @@ One Node process serves Next.js,
 | `POST /api/diagrams/:id/versions` | `{label?}` | the stored version (`reason: "manual"`) | 401, 404 |
 | `GET /api/diagrams/:id/versions/:vid` | – | version with `data` | 401, 404 |
 | `POST /api/diagrams/:id/versions/:vid/restore` | – | `{version, beforeRestoreId, restoredId}` | 401, 404 |
-| `GET /api/trash` | – | `[{id, name, created_at, updated_at, deleted_at, purge_at}]` | 401 |
+| `GET /api/trash?workspace=:wid` | – | `[{id, name, created_at, updated_at, workspace_id, deleted_at, purge_at}]` (default: personal) | 401, 404 |
 | `POST /api/trash/:id/restore` | – | diagram meta | 401, 404 |
-| `DELETE /api/trash/:id` | – | `{ok: true}` — permanent | 401, 404 |
+| `DELETE /api/trash/:id` | – | `{ok: true}` — permanent | 401, 403 `forbidden` (workspace admins only), 404 |
+| `GET /api/workspaces` | – | `[{id, kind: "personal"|"team", name, role: "admin"|"member", memberCount, diagramCount}]`, personal first | 401 |
+| `POST /api/workspaces` | `{name}` | the new team; the caller is its admin | 400, 401 |
+| `PATCH /api/workspaces/:wid` | `{name}` | `{id, name}` | 400 `personal_workspace`, 403, 404 |
+| `DELETE /api/workspaces/:wid` | – | `{ok: true}` | 400 `personal_workspace`, 403, 404, 409 `not_empty` (diagrams left, trash included) |
+| `GET /api/workspaces/:wid/members` | – | `[{userId, username, role, addedAt}]` | 401, 404 |
+| `POST /api/workspaces/:wid/members` | `{username, role?}` | the new member | 400 `personal_workspace`, 403, 404 `user_not_found`, 409 `already_member` |
+| `PATCH /api/workspaces/:wid/members/:uid` | `{role}` | `{ok: true}` | 400, 403, 404, 409 `last_admin` |
+| `DELETE /api/workspaces/:wid/members/:uid[?revokeEditorLinks=1]` | – | `{ok: true}`; removing yourself = leaving. Share links the member created for the team's diagrams are revoked; with `revokeEditorLinks=1` (admins) every editor link of the team too; affected connections close at once | 400, 403, 404, 409 `last_admin` |
 
 Documents sent to `POST` / `PUT` and files opened in the editor are checked by `checkDiagramFile`
 (`src/components/erd/file-format.ts`): supported file version, structure and types of every record, unique ids,

@@ -23,7 +23,11 @@
 
 **협업**
 - 회원가입·로그인, 서버에 다이어그램 저장(자동 저장)
-- 공유 링크(편집자 / 보기 전용) `/d/<토큰>`
+- **팀 워크스페이스**: 계정마다 개인 공간이 있고, 팀을 만들어 멤버(관리자 / 멤버)를 사용자명으로 추가하면
+  팀의 다이어그램을 모든 멤버가 함께 보고 고칩니다. 탐색기 맨 위에서 공간을 전환하고, 다이어그램을 다른 공간으로 옮길 수 있습니다.
+  영구 삭제, 멤버 관리, 팀 밖으로 꺼내기는 관리자만 할 수 있습니다.
+- 공유 링크(편집자 / 보기 전용) `/d/<토큰>`: 팀 밖의 사람에게 다이어그램 하나를 보여 줄 때 씁니다.
+  멤버가 팀에서 빠지면 그 사람이 만든 링크는 자동으로 취소됩니다.
 - WebSocket 실시간 동시편집, 접속자 표시, 다른 사람이 보고 있는 엔티티 표시
 - MCP 토큰 발급(엔드포인트 `/mcp`는 준비 중)
 
@@ -69,6 +73,15 @@ DATABASE_URL=postgres://postgres:erd@localhost:5432/erd npm run dev
 WebSocket 연결을 계속 유지해야 하므로 상시 실행되는 Node 서버(Railway, Render, Fly.io, VM 등)에 배포합니다.
 Vercel 같은 서버리스 환경은 동시편집에 쓸 수 없습니다. HTTPS 프록시 뒤에 둘 때는 WebSocket 업그레이드를 전달하고
 `X-Forwarded-Proto: https`를 설정해야 세션 쿠키에 `Secure`가 붙습니다.
+
+Docker로 실행하려면 `.env`에 `POSTGRES_PASSWORD`를 두고 외부 볼륨을 만든 뒤 compose로 띄웁니다.
+앱은 `127.0.0.1:3000`에만 열리므로, 다른 기기에서는 HTTPS 프록시(예: `tailscale serve` / `tailscale funnel`)를 거쳐 접속합니다.
+프록시 뒤에서는 `.env`에 `TRUST_PROXY=1`과 `ALLOWED_ORIGINS=https://<공개 주소>`를 설정합니다.
+
+```bash
+docker volume create erd-pgdata
+docker compose up -d --build
+```
 
 ## 단축키
 

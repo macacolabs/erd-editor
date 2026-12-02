@@ -32,7 +32,8 @@ services:
     environment:
       DATABASE_URL: postgres://erd:${POSTGRES_PASSWORD}@db:5432/erd
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
-      # 1 only while the port below stays on 127.0.0.1 behind an HTTPS proxy (e.g. `tailscale serve`);
+      # 1 only while the port below stays on 127.0.0.1 behind an HTTPS proxy
+      # (e.g. `tailscale serve` for the tailnet, `tailscale funnel` for the internet);
       # otherwise clients could forge X-Forwarded-For
       TRUST_PROXY: ${TRUST_PROXY:-0}
     ports:
