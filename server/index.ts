@@ -8,6 +8,7 @@ import { openDb } from "./db.ts";
 import { createCollab } from "./collab.ts";
 import { createApi } from "./api.ts";
 import { createHistory } from "./history.ts";
+import { createEditLocks, type LockInfo } from "./edit-locks.ts";
 
 const dev = process.env.NODE_ENV !== "production" && !process.argv.includes("--production");
 if (!dev) Object.assign(process.env, { NODE_ENV: "production" });
@@ -20,9 +21,16 @@ log(`database: ${db.kind}`);
 // version list changes are announced to the diagram's room ({type: "versions"})
 let notifyVersions: (id: number) => void = () => {};
 const history = createHistory(db, undefined, log, (id) => notifyVersions(id));
-const collab = createCollab(db, log, { onSaved: (id, version, data) => history.autoCheckpoint(id, version, data) });
+// Claude edit locks; open editors hear about every change ({type: "lock"})
+let notifyLock: (id: number, lock: LockInfo | null) => void = () => {};
+const locks = createEditLocks({
+  ttlMs: Math.max(10, Number(process.env.MCP_LOCK_SECONDS ?? 120)) * 1000,
+  onChange: (id, lock) => notifyLock(id, lock),
+});
+const collab = createCollab(db, log, { onSaved: (id, version, data) => history.autoCheckpoint(id, version, data), locks });
 notifyVersions = (id) => collab.notify(id, { type: "versions" });
-const api = createApi(db, collab, log, history);
+notifyLock = (id, lock) => collab.notify(id, { type: "lock", lock });
+const api = createApi(db, collab, log, history, locks);
 // trash retention: once at start, then daily
 void history.purgeTrash().catch((e: Error) => log(`trash purge failed: ${e.message}`));
 setInterval(() => void history.purgeTrash().catch(() => {}), 24 * 3600 * 1000).unref();

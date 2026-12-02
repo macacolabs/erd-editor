@@ -5,7 +5,7 @@
 //   TRASH_DAYS            deleted diagrams are purged after this many days (default 30; 0 = never)
 import type { Db } from "./db.ts";
 
-export type VersionReason = "auto" | "manual" | "before_restore" | "restore";
+export type VersionReason = "auto" | "manual" | "before_restore" | "restore" | "before_mcp";
 
 const num = (v: string | undefined, d: number) => {
   const n = Number(v);

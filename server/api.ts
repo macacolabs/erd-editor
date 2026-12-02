@@ -1,6 +1,7 @@
 // REST endpoints under /api (docs/collab-protocol.md).
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Db, Query } from "./db.ts";
+import type { EditLocks } from "./edit-locks.ts";
 import {
   createSession,
   destroySession,
@@ -50,6 +51,7 @@ interface Ctx {
   db: Db;
   collab: Collab;
   history: History;
+  locks: EditLocks | null;
   params: string[];
   body: () => Promise<Record<string, unknown>>;
   user: () => Promise<User>;
@@ -211,6 +213,15 @@ const routes: [string, RegExp, Handler][] = [
   ],
   [
     "POST",
+    /^\/api\/diagrams\/([^/]+)\/lock\/release$/,
+    async (c) => {
+      // the editor's "stop" button: any member of the diagram's workspace may end Claude's session
+      const { id } = await diagramIn(c, c.params[0]);
+      return { released: c.locks?.release(id) ?? false };
+    },
+  ],
+  [
+    "POST",
     /^\/api\/diagrams\/([^/]+)\/move$/,
     async (c) => {
       const { id, user, workspaceId: from, role } = await diagramIn(c, c.params[0]);
@@ -258,6 +269,8 @@ const routes: [string, RegExp, Handler][] = [
     /^\/api\/diagrams\/([^/]+)$/,
     async (c) => {
       const { id, user } = await diagramIn(c, c.params[0]);
+      // Claude is editing: people's saves wait until it finishes or someone stops it
+      if (c.locks?.current(id)) throw new HttpError(423, "locked");
       const b = await c.body();
       const checked = checkDiagramFile(b.data);
       if (!checked.ok) throw new HttpError(400, checked.code === "unsupported_version" ? "unsupported_version" : "invalid_document", checked.detail);
@@ -693,7 +706,13 @@ function json(res: ServerResponse, status: number, body: unknown) {
 }
 
 /** Handle /api/* requests. Returns false for paths that are not API routes. */
-export function createApi(db: Db, collab: Collab, log: (msg: string) => void = () => {}, history: History = createHistory(db)) {
+export function createApi(
+  db: Db,
+  collab: Collab,
+  log: (msg: string) => void = () => {},
+  history: History = createHistory(db),
+  locks: EditLocks | null = null,
+) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? "/", "http://localhost");
     if (!url.pathname.startsWith("/api/")) return false;
@@ -711,6 +730,7 @@ export function createApi(db: Db, collab: Collab, log: (msg: string) => void = (
       db,
       collab,
       history,
+      locks,
       params,
       body: () => readBody(req),
       user: async () => {

@@ -76,6 +76,110 @@ assert.equal(resolveEntity(doc0, "Orders2").id, "e2", "exact name wins over case
 assert.throws(() => resolveEntity({ ...doc0, entities: [...doc0.entities, { ...doc0.entities[0], id: "e9", name: "ORDERS" }] }, "Orders"), /e1.*e9|e9.*e1/);
 assert.throws(() => resolveEntity(doc0, "nothing"), /no entity/);
 
+// ---- edit locks and write tools ----
+async function join(jar: Jar, id: number) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/diagram/${id}`, { headers: jar.cookie ? { cookie: jar.cookie } : {} });
+  const frames: any[] = [];
+  ws.on("message", (d: Buffer) => frames.push(JSON.parse(d.toString())));
+  ws.on("open", () => ws.send(JSON.stringify({ type: "hello", pending: [] })));
+  ws.on("error", () => {});
+  for (let i = 0; i < 300 && !frames.some((f) => f.type === "init"); i++) await sleep(10);
+  return { ws, frames, init: frames.find((f) => f.type === "init") };
+}
+const watcher = await join(bob, td);
+assert.equal(watcher.init.lock, null, "no lock yet");
+const s = await callTool(ctx(A), "start_editing", { diagram_id: td });
+assert.equal(s.isError ?? false, false, s.text);
+const tok = s.data.edit_token as string;
+for (let i = 0; i < 100 && !watcher.frames.some((f) => f.type === "lock" && f.lock); i++) await sleep(10);
+assert.equal(watcher.frames.find((f) => f.type === "lock" && f.lock).lock.holder.username, "alice1", "open editors hear about the lock");
+assert.equal(
+  (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM diagram_versions WHERE diagram_id = $1 AND reason = 'before_mcp'`, [td]))[0].n,
+  1,
+  "state before Claude's session is kept",
+);
+const other = await callTool(ctx(B), "start_editing", { diagram_id: td });
+assert.equal(other.isError, true);
+assert.match(other.text, /alice1/, "second Claude is told who holds the diagram");
+assert.match((await callTool(ctx(B), "add_entity", { diagram_id: td, edit_token: "x", name: "z" })).text, /alice1/, "a wrong token on a held diagram names the holder");
+assert.match((await callTool(ctx(A, ["erd:read"]), "add_entity", { diagram_id: td, edit_token: tok, name: "z" })).text, /read-only/);
+assert.equal((await callTool(ctx(C), "start_editing", { diagram_id: td })).isError, true, "outsider cannot lock");
+const added = await callTool(ctx(A), "add_entity", {
+  diagram_id: td,
+  edit_token: tok,
+  name: "payment",
+  logical_name: "결제",
+  columns: [{ name: "payment_id", type: "BIGINT", pk: true }, { name: "amount", type: "DECIMAL", size: "12,2", not_null: true }],
+});
+assert.equal(added.isError ?? false, false, added.text);
+const rel = await callTool(ctx(A), "add_relationship", { diagram_id: td, edit_token: tok, parent: "customer", child: "payment", type: "ONE_TO_MANY_NON_IDENTIFYING" });
+assert.equal(rel.isError ?? false, false, rel.text);
+let live = (await collab.current(td))!.doc as any;
+const payment = live.entities.find((e: any) => e.name === "payment");
+assert.equal(payment.logicalName, "결제");
+assert.ok(payment.columns.some((c: any) => c.isFK), "relationship added the FK column");
+assert.equal(payment.columns.find((c: any) => c.name === "amount").size, "12,2");
+for (let i = 0; i < 100 && !watcher.frames.some((f) => f.type === "op" && f.from === "server"); i++) await sleep(10);
+assert.ok(watcher.frames.some((f) => f.type === "op" && f.from === "server"), "edits reach open editors live");
+assert.equal((await callTool(ctx(A), "add_column", { diagram_id: td, edit_token: tok, entity: "payment", column: { name: "paid_at", type: "DATETIME" } })).isError ?? false, false);
+assert.equal((await callTool(ctx(A), "update_column", { diagram_id: td, edit_token: tok, entity: "payment", column_name: "paid_at", changes: { not_null: true } })).isError ?? false, false);
+assert.equal((await callTool(ctx(A), "update_entity", { diagram_id: td, edit_token: tok, entity: "Orders2", name: "order_items" })).isError ?? false, false);
+assert.match((await callTool(ctx(A), "add_column", { diagram_id: td, edit_token: tok, entity: "nothing", column: { name: "x", type: "INT" } })).text, /no entity/, "unknown names fail clearly");
+assert.equal((await callTool(ctx(A), "add_column", { diagram_id: td, edit_token: tok, entity: "ORDERS", column: { name: "note", type: "TEXT" } })).isError ?? false, false, "case-insensitive single match");
+assert.equal((await callTool(ctx(A), "add_memo", { diagram_id: td, edit_token: tok, text: "Claude 메모" })).isError ?? false, false);
+const sub = await callTool(ctx(A), "add_subtype_group", {
+  diagram_id: td,
+  edit_token: tok,
+  entity: "customer",
+  name: "customer_type",
+  exclusive: true,
+  subtypes: [{ name: "개인", columns: [{ name: "birth_date", type: "DATE" }] }],
+});
+assert.equal(sub.isError ?? false, false, sub.text);
+assert.equal((await callTool(ctx(A), "add_subtype", { diagram_id: td, edit_token: tok, entity: "customer", group: "customer_type", name: "법인" })).isError ?? false, false);
+assert.equal((await callTool(ctx(A), "auto_layout", { diagram_id: td, edit_token: tok })).isError ?? false, false);
+live = (await collab.current(td))!.doc as any;
+const subtypes = live.entities.find((e: any) => e.name === "customer").subtypeGroups[0].subtypes;
+assert.deepEqual(subtypes.map((x: any) => x.name), ["개인", "법인"]);
+assert.ok(subtypes[0].columns.some((c: any) => c.name === "birth_date"));
+assert.ok(live.entities.some((e: any) => e.name === "order_items"));
+assert.equal(live.memos.length, 1);
+// people are read-only while Claude holds the diagram (Review Focus 3)
+watcher.ws.send(JSON.stringify({ type: "op", opId: "human-1", op: "updateEntity", args: ["e1", { name: "renamed" }] }));
+for (let i = 0; i < 100 && !watcher.frames.some((f) => f.type === "nack"); i++) await sleep(10);
+assert.equal(watcher.frames.find((f) => f.type === "nack").code, "locked");
+assert.ok(!(await collab.current(td))!.doc.entities.some((e: any) => e.name === "renamed"), "nothing half-applied");
+assert.equal((await call(bob, "PUT", `/api/diagrams/${td}`, { data: file })).status, 423);
+const late = await join(bob, td);
+assert.equal(late.init.lock.holder.username, "alice1", "editors joining later see the lock");
+// the stop button
+assert.equal((await call(carol, "POST", `/api/diagrams/${td}/lock/release`)).status, 404);
+assert.equal((await call(bob, "POST", `/api/diagrams/${td}/lock/release`)).status, 200);
+assert.match((await callTool(ctx(A), "add_memo", { diagram_id: td, edit_token: tok, text: "x" })).text, /stopped/);
+// a new session; apply_ddl only adds new tables
+const t2 = (await callTool(ctx(A), "start_editing", { diagram_id: td })).data.edit_token;
+const ddl = await callTool(ctx(A), "apply_ddl", {
+  diagram_id: td,
+  edit_token: t2,
+  ddl: "CREATE TABLE customer (id INT PRIMARY KEY); CREATE TABLE refund (id INT PRIMARY KEY, payment_id BIGINT REFERENCES payment(payment_id));",
+});
+assert.equal(ddl.isError ?? false, false, ddl.text);
+assert.match(ddl.text, /customer/, "skipped table is reported");
+live = (await collab.current(td))!.doc as any;
+assert.equal(live.entities.filter((e: any) => e.name === "customer").length, 1);
+assert.ok(live.entities.some((e: any) => e.name === "refund"));
+assert.equal((await callTool(ctx(A), "delete_entity", { diagram_id: td, edit_token: t2, entity: "refund" })).isError ?? false, false);
+assert.equal((await callTool(ctx(A), "finish_editing", { diagram_id: td, edit_token: t2 })).isError ?? false, false);
+assert.equal((await call(bob, "PUT", `/api/diagrams/${td}`, { data: file })).status, 200, "unlocked again");
+assert.match((await callTool(ctx(A), "add_memo", { diagram_id: td, edit_token: t2, text: "x" })).text, /start_editing/, "finished session must lock again");
+// create_diagram hands out a lock on the new diagram
+const cd = await callTool(ctx(B), "create_diagram", { name: "새 ERD", workspace_id: team.id });
+assert.equal(cd.isError ?? false, false, cd.text);
+assert.equal((await callTool(ctx(B), "add_entity", { diagram_id: cd.data.diagram_id, edit_token: cd.data.edit_token, name: "t" })).isError ?? false, false);
+assert.equal((await callTool(ctx(C), "create_diagram", { name: "x", workspace_id: team.id })).isError, true, "not a member");
+watcher.ws.close();
+late.ws.close();
+
 // ---- end ----
 await collab.shutdown();
 server.close();

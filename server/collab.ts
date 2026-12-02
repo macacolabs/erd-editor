@@ -6,6 +6,7 @@ import type { Duplex } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Db } from "./db.ts";
+import type { EditLocks } from "./edit-locks.ts";
 import { userFromRequest, type User } from "./auth.ts";
 import { canEdit, diagramRole, type Role } from "./access.ts";
 import { fromFile, isDiagramFile, toFile, type EditorDoc } from "./doc-format.ts";
@@ -54,6 +55,8 @@ export interface CollabOptions {
   onSaved?: (id: number, version: number, data: unknown) => void | Promise<void>;
   /** ping interval for dead-connection detection */
   heartbeatMs?: number;
+  /** Claude edit locks: while one is held, people's ops are refused (nack "locked") */
+  locks?: EditLocks | null;
 }
 
 const MAX_FRAME = 8 * 1024 * 1024;
@@ -299,6 +302,7 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
       doc: room.doc,
       version: room.version,
       applied: [...applied],
+      lock: opts.locks?.current(room.id) ?? null,
     });
     broadcast(room, { type: "presence", participants: participants(room) }, client);
   }
@@ -309,6 +313,7 @@ export function createCollab(db: Db, log: (msg: string) => void = () => {}, opts
     if (!room.clients.has(client)) return; // dropped (access revoked) while this frame was queued
     if (!client.joined) return send(client, { type: "nack", opId, code: "not_ready" });
     if (!canEdit(client.role)) return send(client, { type: "nack", opId, code: "forbidden" });
+    if (opts.locks?.current(room.id)) return send(client, { type: "nack", opId, code: "locked", reason: "Claude is editing this diagram" });
     const args = Array.isArray(m.args) ? m.args : [];
     const r = await commit(room, opId, String(m.op), args, client.user.id);
     if (r.kind === "nack") return send(client, { type: "nack", opId, code: r.code, reason: r.reason });
