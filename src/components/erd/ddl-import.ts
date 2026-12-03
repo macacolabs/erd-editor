@@ -345,6 +345,8 @@ export function mapType(raw: string): { type: string; size: string; ai?: boolean
     case "timestamptz":
       // time zone handling is not modeled
       return { type: "TIMESTAMP", size: "" };
+    case "time":
+      return { type: "TIME", size: "" };
     case "decimal":
     case "numeric":
     case "dec":

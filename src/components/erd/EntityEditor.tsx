@@ -284,6 +284,8 @@ export function ColumnRow({ col, onUpdate, onDelete, dragging, dragOver, onDragS
               onChange={(e) => onUpdate({ type: e.target.value })}
             >
               {!col.type && <option value="">{t("column.selectType")}</option>}
+              {/* types outside the list (imported DDL, Claude) must not show up as another type */}
+              {col.type && !(COLUMN_TYPES as readonly string[]).includes(col.type) && <option value={col.type}>{col.type}</option>}
               {COLUMN_TYPES.map((ty) => (
                 <option key={ty} value={ty}>
                   {ty}

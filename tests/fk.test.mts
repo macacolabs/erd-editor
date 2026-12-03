@@ -148,4 +148,21 @@ assert.deepEqual(shape(jn, "x"), [["order_code", true, true], ["menu_code", true
 assert.deepEqual(D.addRelationship(two(), "e1", "e2", "ONE_TO_MANY_NON_IDENTIFYING").fkColumnsAdded.map((c: any) => c.name), ["Entity1_id"]);
 assert.equal(D.defaultIdColumn().isUnique, false, "PRIMARY KEY is enough");
 
+// ---- a shared key (1:1 identifying) that stops being one: the child keeps its key, the FK moves to its own column ----
+const shared = () => link(two(), "ONE_TO_ONE_IDENTIFYING");
+for (const [patch, fkIsPk] of [[{ identifying: false }, false], [{ childOptional: true }, false], [{ childCardinality: "many" }, true]] as const) {
+  const d = applyOp(shared(), "updateRelationshipSides", ["r", patch, ["nf"]]);
+  assert.deepEqual(shape(d, "e2"), [["id", true, false], ["Entity1_id", fkIsPk, true]], JSON.stringify(patch));
+  assert.deepEqual(E(d, "e2").columns.map((c: any) => [c.id, c.fkRelationshipId, c.refEntityId]), [["k2", undefined, undefined], ["nf", "r", "e1"]]);
+  assert.equal(validateDoc(d), null);
+  await runPg(pgSql(d), `INSERT INTO "Entity1" VALUES (1); INSERT INTO "Entity2" VALUES (1, 1), (2, 1);`);
+}
+// a child with another key column needs no split: the FK just leaves the key
+let wide: any = applyOp(link(two(), "ONE_TO_MANY_IDENTIFYING"), "updateRelationshipSides", ["r", { identifying: false }, ["nf"]]);
+assert.deepEqual(shape(wide, "e2"), [["id", true, false], ["Entity1_id", false, true]]);
+// changing the type replaces the stored sides too, so the line is drawn as the new type
+wide = D.updateRelationshipType(shared(), "r", "ONE_TO_MANY_NON_IDENTIFYING", ["nf"]).doc;
+assert.deepEqual(D.relationshipSides(wide.relationships[0]), D.sidesFromType("ONE_TO_MANY_NON_IDENTIFYING"));
+assert.deepEqual(shape(wide, "e2"), [["id", true, false], ["Entity1_id", false, true]]);
+
 console.log("FK model tests: all passed");

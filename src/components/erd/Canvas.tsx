@@ -23,6 +23,7 @@ import { useErdStore } from "./store";
 import { useDiagramStore } from "./app-stores";
 import { useNotationStore } from "./notation";
 import { useT } from "./i18n";
+import { estimateNodeSize } from "./node-size";
 import { EntityNode } from "./nodes/EntityNode";
 import { MemoNode } from "./nodes/MemoNode";
 import { RelationshipEdge } from "./edges/RelationshipEdge";
@@ -137,6 +138,33 @@ function PaneDoubleClickMemo() {
     pane.addEventListener("dblclick", onDbl);
     return () => pane.removeEventListener("dblclick", onDbl);
   }, [rf, addMemo]);
+  return null;
+}
+
+/** An entity just added here is selected at once: move the canvas just enough to show it. */
+function ShowNewEntity() {
+  const rf = useReactFlow();
+  const entities = useErdStore((s) => s.entities);
+  const selectedId = useErdStore((s) => s.selectedEntityId);
+  const known = useRef(new Set<string>());
+  useEffect(() => {
+    const added = entities.filter((e) => !known.current.has(e.id));
+    const first = known.current.size === 0; // React Flow fits the first one itself
+    known.current = new Set(entities.map((e) => e.id));
+    if (first || added.length !== 1 || added[0].id !== selectedId) return;
+    const pos = useErdStore.getState().nodePositions[selectedId];
+    const pane = document.querySelector(".react-flow")?.getBoundingClientRect();
+    if (!pos || !pane) return;
+    const { x, y, zoom } = rf.getViewport();
+    const size = estimateNodeSize(added[0]);
+    const margin = 40;
+    /** shift that brings [from, from + len] inside [0, room]; the start wins when it does not fit */
+    const shift = (from: number, len: number, room: number) =>
+      from < margin ? margin - from : Math.max(Math.min(0, room - margin - from - len), margin - from);
+    const dx = shift(pos.x * zoom + x, size.width * zoom, pane.width);
+    const dy = shift(pos.y * zoom + y, size.height * zoom, pane.height);
+    if (dx || dy) void rf.setViewport({ x: x + dx, y: y + dy, zoom }, { duration: 200 });
+  }, [entities, selectedId, rf]);
   return null;
 }
 
@@ -350,6 +378,7 @@ export function Canvas() {
         proOptions={{ hideAttribution: true }}
       >
         <PaneDoubleClickMemo />
+        <ShowNewEntity />
         <ExclusiveArcs />
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--erd-dot)" />
         <CanvasControls isFullscreen={isFullscreen} onToggleFullscreen={() => void toggleFullscreen()} />

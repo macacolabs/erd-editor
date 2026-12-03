@@ -28,6 +28,7 @@ export const COLUMN_TYPES = [
   "DATE",
   "DATETIME",
   "TIMESTAMP",
+  "TIME",
   "DECIMAL",
   "FLOAT",
   "DOUBLE",
@@ -530,14 +531,31 @@ function syncChildFks(
   return doc.entities.map((e) => {
     if (e.id !== rel.targetId) return e;
     return editChildColumns(e, rel.targetSubtypeId, (cols) => {
-      if (cols.some(owns)) return cols.map((c) => (owns(c) ? { ...c, isPK: flags.isPK, isNN: flags.isNN } : c));
-      const fks = buildFkColumns(parent, rel.sourceId, flags, rel.sourceId === rel.targetId ? "parent_" : "", fkColumnIds, rel.id);
-      return placeFkColumns(cols, fks, parent.name, sides.childCardinality === "many");
+      const add = (to: Column[]) => {
+        const fks = buildFkColumns(parent, rel.sourceId, flags, rel.sourceId === rel.targetId ? "parent_" : "", fkColumnIds, rel.id);
+        return placeFkColumns(to, fks, parent.name, sides.childCardinality === "many");
+      };
+      if (!cols.some(owns)) return add(cols);
+      // A key shared 1:1 with the parent that no longer is one: the child keeps it as its own key and the FK gets
+      // its own column (otherwise the child has no key left, or room for only one child per parent).
+      const key = cols.filter((c) => c.isPK);
+      const before = relationshipSides(rel);
+      const wasShared = before.identifying && before.childCardinality === "one" && key.length > 0 && key.every(owns);
+      if (wasShared && !rel.targetSubtypeId && (!sides.identifying || sides.childCardinality === "many"))
+        return add(
+          cols.map((c) => {
+            if (!owns(c)) return c;
+            const { refEntityId: _e, refColumnId: _c, fkRelationshipId: _r, ...own } = c;
+            void [_e, _c, _r];
+            return { ...own, isFK: false };
+          }),
+        );
+      return cols.map((c) => (owns(c) ? { ...c, isPK: flags.isPK, isNN: flags.isNN } : c));
     });
   });
 }
 
-/** `fkColumnIds`: ids for FK columns created when the child has none yet (keeps remote replays identical). */
+/** `fkColumnIds`: ids for FK columns this creates, see `syncChildFks` (keeps remote replays identical). */
 export function updateRelationshipType(doc: Doc, relId: string, type: RelationshipType, fkColumnIds?: string[]) {
   const rel = doc.relationships.find((r) => r.id === relId);
   if (!rel || rel.type === type) return { doc, changed: false };
@@ -545,7 +563,7 @@ export function updateRelationshipType(doc: Doc, relId: string, type: Relationsh
   if (!parent) return { doc, changed: false };
   const entities = syncChildFks(doc, rel, parent, sidesFromType(type), fkColumnIds);
   return {
-    doc: { ...doc, entities, relationships: doc.relationships.map((r) => (r.id === relId ? { ...r, type } : r)) },
+    doc: { ...doc, entities, relationships: doc.relationships.map((r) => (r.id === relId ? { ...r, type, ...sidesFromType(type) } : r)) },
     changed: true,
   };
 }
