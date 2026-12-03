@@ -1,11 +1,15 @@
 // Auto layout with dagre.
 import dagre from "@dagrejs/dagre";
-import type { NodePositions, Relationship } from "./types";
+import { estimateNodeSize } from "./node-size.ts";
+import type { Entity, NodePositions, Relationship } from "./types";
 
 export interface LayoutNode {
   id: string;
   measured?: { width?: number; height?: number };
 }
+
+/** Layout nodes for entities no browser has measured. */
+export const estimatedNodes = (entities: Entity[]): LayoutNode[] => entities.map((e) => ({ id: e.id, measured: estimateNodeSize(e) }));
 
 /** Left-to-right layered layout; returns top-left positions per node id. */
 export function autoLayout(nodes: LayoutNode[], relationships: Relationship[]): NodePositions {

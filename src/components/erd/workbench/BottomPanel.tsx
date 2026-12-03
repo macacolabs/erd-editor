@@ -35,7 +35,7 @@ function applyFix(fix: QuickFix) {
     const base = e.name.replace(/s$/, "").replace(/[^A-Za-z0-9_]/g, "_") || "id";
     const taken = new Set(e.columns.map((c) => c.name));
     const name = taken.has(`${base}_id`) ? "id" : `${base}_id`;
-    st.updateColumn(e.id, col.id, { name, type: "BIGINT", size: "", isPK: true, isNN: true, isUnique: true });
+    st.updateColumn(e.id, col.id, { name, type: "BIGINT", size: "", isPK: true, isNN: true, isUnique: false });
     st.moveColumn(e.id, e.columns.length - 1, 0);
   } else {
     st.updateColumn(e.id, col.id, { name: fix.name, type: "VARCHAR", size: "20", isNN: true });

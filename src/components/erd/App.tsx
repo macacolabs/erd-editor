@@ -122,6 +122,17 @@ export function App() {
     void useDiagramStore.getState().loadSample("membership");
   }, [status]);
 
+  // work that is not on the server yet (signed out, or never saved): the browser asks before closing or reloading
+  useEffect(() => {
+    const onLeave = (ev: BeforeUnloadEvent) => {
+      const { entities, memos } = useErdStore.getState();
+      const { dirty, currentId } = useDiagramStore.getState();
+      if (dirty && (currentId !== null || entities.length > 0 || memos.length > 0)) ev.preventDefault();
+    };
+    window.addEventListener("beforeunload", onLeave);
+    return () => window.removeEventListener("beforeunload", onLeave);
+  }, []);
+
   // autosave every 5s while logged in
   useEffect(() => {
     if (status !== "authed") return;

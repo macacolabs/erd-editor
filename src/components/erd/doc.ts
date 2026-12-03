@@ -17,6 +17,7 @@ import type {
   Subtype,
   SubtypeGroup,
 } from "./types";
+import { estimateNodeSize } from "./node-size.ts";
 
 export const COLUMN_TYPES = [
   "VARCHAR",
@@ -29,6 +30,7 @@ export const COLUMN_TYPES = [
   "TIMESTAMP",
   "DECIMAL",
   "FLOAT",
+  "DOUBLE",
   "CHAR",
   "SMALLINT",
   "TINYINT",
@@ -115,14 +117,6 @@ export function isIdentifyingType(t: RelationshipType) {
   return IDENTIFYING_TYPES.includes(t);
 }
 
-function isOptionalType(t: RelationshipType) {
-  return t === "ONE_TO_MANY_OPTIONAL" || t === "ONE_TO_ONE_OPTIONAL";
-}
-
-function fkFlagsFromType(t: RelationshipType) {
-  return { isPK: isIdentifyingType(t), isNN: !isOptionalType(t) };
-}
-
 const EMPTY_COLUMN = {
   logicalName: "",
   type: "",
@@ -162,14 +156,21 @@ function buildFkColumns(
 /**
  * Put a new FK constraint's columns into a child column list.
  * - a plain (non-FK) column with the same name becomes the FK column (keeps its id and position);
- * - a name already used by another FK gets the parent name in front (`users_id`, then `users_id_2` …),
+ * - the child's own key column is only taken over when that leaves a sensible key (see `canTakeKey`);
+ * - a name already used by another column gets the parent name in front (`users_id`, then `users_id_2` …),
  *   so two FKs to the same table (created_by / approved_by) stay separate constraints.
  */
-function placeFkColumns(cols: Column[], fks: Column[], parentName: string): Column[] {
+function placeFkColumns(cols: Column[], fks: Column[], parentName: string, many: boolean): Column[] {
   const out = [...cols];
+  // A key column may become the FK only in an identifying relationship. With many children per parent the key
+  // also needs a column besides this FK (order_menu: order_code + menu_code), or each parent gets one child.
+  const names = new Set(fks.map((c) => c.name));
+  const canTakeKey =
+    fks.every((c) => c.isPK) &&
+    (!many || cols.some((c) => c.isPK && !names.has(c.name) && !(c.isFK && c.fkRelationshipId === fks[0]?.fkRelationshipId)));
   const taken = new Set(out.map((c) => c.name));
   for (const fk of fks) {
-    const i = out.findIndex((c) => c.name === fk.name && !c.isFK);
+    const i = out.findIndex((c) => c.name === fk.name && !c.isFK && (!c.isPK || canTakeKey));
     if (i >= 0) {
       out[i] = { ...fk, id: out[i].id, logicalName: out[i].logicalName || fk.logicalName };
       continue;
@@ -249,18 +250,34 @@ function dropFksTo(e: Entity, refEntityId: string): Entity {
   });
 }
 
-function nextEntityPosition(doc: Doc): Position {
-  const n = doc.entities.length + 1;
-  const col = (n - 1) % 4;
-  const row = Math.floor((n - 1) / 4);
+/** Next free cell of a 4-column grid, keeping `ENTITY_GAP` to every box (cells are wider than a new box, so it can grow). */
+const ENTITY_GAP = 60;
+function nextEntityPosition(doc: Doc, entity: Entity): Position {
   const pos = doc.entities.map((e) => doc.nodePositions[e.id]).filter((p): p is Position => !!p);
   const minX = pos.length ? Math.min(...pos.map((p) => p.x)) : 80;
   const minY = pos.length ? Math.min(...pos.map((p) => p.y)) : 80;
-  return { x: minX + col * 260, y: minY + row * 200 };
+  const size = estimateNodeSize(entity);
+  const boxes = doc.entities.flatMap((e) => {
+    const p = doc.nodePositions[e.id];
+    return p ? [{ ...p, ...estimateNodeSize(e) }] : [];
+  });
+  const free = (p: Position) =>
+    boxes.every(
+      (b) =>
+        p.x >= b.x + b.width + ENTITY_GAP ||
+        b.x >= p.x + size.width + ENTITY_GAP ||
+        p.y >= b.y + b.height + ENTITY_GAP ||
+        b.y >= p.y + size.height + ENTITY_GAP,
+    );
+  // every box is finite, so rows further down are free
+  for (let n = doc.entities.length; ; n++) {
+    const p = { x: minX + (n % 4) * 380, y: minY + Math.floor(n / 4) * 240 };
+    if (free(p)) return p;
+  }
 }
 
 export function defaultIdColumn(id = genId()): Column {
-  return { id, name: "id", type: "INT", size: "", isPK: true, isFK: false, isNN: true, isUnique: true };
+  return { id, name: "id", type: "INT", size: "", isPK: true, isFK: false, isNN: true, isUnique: false };
 }
 
 export interface AddEntityOpts {
@@ -286,7 +303,7 @@ export function addEntity(doc: Doc, o: AddEntityOpts = {}) {
     color: o.color ?? "#3b82f6",
     columns: o.columns ?? (withId ? [defaultIdColumn()] : []),
   };
-  const position = o.position ?? nextEntityPosition(doc);
+  const position = o.position ?? nextEntityPosition(doc, entity);
   return {
     doc: { ...doc, entities: [...doc.entities, entity], nodePositions: { ...doc.nodePositions, [id]: position } },
     entityId: id,
@@ -395,7 +412,7 @@ export function propagateKeys(doc: Doc, startId: string, renames = new Map<strin
               changed = true;
               if (flags.isPK) childKeyChanged = true;
               const fks = buildFkColumns({ ...parent, columns: missing }, parentId, flags, prefix, missing.map((k) => fkColumnId(rel.id, k.id)), rel.id);
-              return placeFkColumns(out, fks, parent.name);
+              return placeFkColumns(out, fks, parent.name, relationshipSides(rel).childCardinality === "many");
             }
             return changed ? out : cols;
           });
@@ -488,16 +505,16 @@ export function addRelationship(
   };
   // lines from two subtypes of one supertype into the same child share one FK
   const shared = doc.relationships.some((r) => sharesFk(r, rel));
+  const entities = shared
+    ? doc.entities
+    : doc.entities.map((e) => (e.id !== targetId ? e : editChildColumns(e, ends.targetSubtypeId, (cols) => placeFkColumns(cols, fks, parent.name, sides.childCardinality === "many"))));
+  // as placed: names may differ from the parent's
+  const placed = entities.find((e) => e.id === targetId);
+  const childColumns = placed ? (findSubtype(placed, ends.targetSubtypeId) ?? placed).columns : [];
   return {
-    doc: {
-      ...doc,
-      entities: shared
-        ? doc.entities
-        : doc.entities.map((e) => (e.id !== targetId ? e : editChildColumns(e, ends.targetSubtypeId, (cols) => placeFkColumns(cols, fks, parent.name)))),
-      relationships: [...doc.relationships, rel],
-    },
+    doc: { ...doc, entities, relationships: [...doc.relationships, rel] },
     relationshipId: id as string | null,
-    fkColumnsAdded: shared ? [] : fks,
+    fkColumnsAdded: childColumns.filter((c) => c.isFK && c.fkRelationshipId === id),
   };
 }
 
@@ -505,16 +522,17 @@ function syncChildFks(
   doc: Doc,
   rel: Relationship,
   parent: Entity,
-  flags: { isPK: boolean; isNN: boolean },
+  sides: RelationshipSides,
   fkColumnIds?: string[],
 ) {
+  const flags = fkFlagsFromSides(sides);
   const owns = (c: Column) => isFkColumnOf(c, rel, doc.relationships);
   return doc.entities.map((e) => {
     if (e.id !== rel.targetId) return e;
     return editChildColumns(e, rel.targetSubtypeId, (cols) => {
       if (cols.some(owns)) return cols.map((c) => (owns(c) ? { ...c, isPK: flags.isPK, isNN: flags.isNN } : c));
       const fks = buildFkColumns(parent, rel.sourceId, flags, rel.sourceId === rel.targetId ? "parent_" : "", fkColumnIds, rel.id);
-      return placeFkColumns(cols, fks, parent.name);
+      return placeFkColumns(cols, fks, parent.name, sides.childCardinality === "many");
     });
   });
 }
@@ -525,7 +543,7 @@ export function updateRelationshipType(doc: Doc, relId: string, type: Relationsh
   if (!rel || rel.type === type) return { doc, changed: false };
   const parent = doc.entities.find((e) => e.id === rel.sourceId);
   if (!parent) return { doc, changed: false };
-  const entities = syncChildFks(doc, rel, parent, fkFlagsFromType(type), fkColumnIds);
+  const entities = syncChildFks(doc, rel, parent, sidesFromType(type), fkColumnIds);
   return {
     doc: { ...doc, entities, relationships: doc.relationships.map((r) => (r.id === relId ? { ...r, type } : r)) },
     changed: true,
@@ -543,7 +561,7 @@ export function updateRelationshipSides(
   const parent = doc.entities.find((e) => e.id === rel.sourceId);
   if (!parent) return { doc, changed: false };
   const next = withSides(rel, patch);
-  const entities = syncChildFks(doc, rel, parent, fkFlagsFromSides(relationshipSides(next)), fkColumnIds);
+  const entities = syncChildFks(doc, rel, parent, relationshipSides(next), fkColumnIds);
   return {
     doc: { ...doc, entities, relationships: doc.relationships.map((r) => (r.id === relId ? next : r)) },
     changed: true,

@@ -160,7 +160,7 @@ ALTER TABLE ONLY sales.orders
 // 4. type names
 assert.deepEqual(mapType("character varying(30)"), { type: "VARCHAR", size: "30", unsigned: false });
 assert.deepEqual(mapType("timestamp(6) with time zone"), { type: "TIMESTAMP", size: "" });
-assert.deepEqual(mapType("double precision"), { type: "FLOAT", size: "53", unsigned: false });
+assert.deepEqual(mapType("double precision"), { type: "DOUBLE", size: "", unsigned: false });
 assert.deepEqual(mapType("bigserial"), { type: "BIGINT", size: "", ai: true });
 
 // 5. diff + ALTER

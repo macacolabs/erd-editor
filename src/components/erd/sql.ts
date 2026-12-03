@@ -64,6 +64,8 @@ const postgresql: Dialect = {
         return `NUMERIC(${size || "10,2"})`;
       case "FLOAT":
         return size ? `FLOAT(${size})` : "DOUBLE PRECISION";
+      case "DOUBLE":
+        return "DOUBLE PRECISION";
       default:
         return c.type;
     }

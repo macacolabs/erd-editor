@@ -11,7 +11,7 @@ import type { EditLocks, LockInfo } from "./edit-locks.ts";
 import { toFile, type EditorDoc } from "./doc-format.ts";
 import { buildSql } from "../src/components/erd/sql.ts";
 import { lintDoc } from "../src/components/erd/lint.ts";
-import { autoLayout } from "../src/components/erd/layout.ts";
+import { autoLayout, estimatedNodes } from "../src/components/erd/layout.ts";
 import { importDdl } from "../src/components/erd/ddl-import.ts";
 import { FILE_VERSION } from "../src/components/erd/file-format.ts";
 import { RELATIONSHIP_TYPES, validateDoc } from "../src/components/erd/validate.ts";
@@ -357,6 +357,8 @@ function applyDdl(doc: Doc, ddl: string): Change {
     }
     next = addRelationship(next, parent, child, rel.type).doc;
   }
+  // nothing was arranged by hand yet: lay the tables out along their relationships
+  if (doc.entities.length === 0) next = { ...next, nodePositions: autoLayout(estimatedNodes(next.entities), next.relationships) };
   const names = [...added.keys()].map((id) => importedName.get(id));
   const parts = [`added ${names.length} table(s): ${names.join(", ") || "none"}`];
   if (skipped.length) parts.push(`skipped (already in the diagram, change them with update_entity / add_column): ${skipped.join(", ")}`);
@@ -632,7 +634,7 @@ const writeTools: Record<string, Tool> = {
     input: target,
     run: (ctx, a: { diagram_id: number; edit_token: string }) =>
       edit(ctx, a, (doc) => ({
-        doc: { ...doc, nodePositions: { ...doc.nodePositions, ...autoLayout(doc.entities.map((e) => ({ id: e.id })), doc.relationships) } },
+        doc: { ...doc, nodePositions: { ...doc.nodePositions, ...autoLayout(estimatedNodes(doc.entities), doc.relationships) } },
         summary: `arranged ${doc.entities.length} entities`,
       })),
   },

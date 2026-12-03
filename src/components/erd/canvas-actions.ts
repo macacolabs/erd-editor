@@ -14,7 +14,8 @@ import { useSqlDialectStore } from "./notation";
 
 // xyflow v12 read numeric padding as a fraction of the bounds (zoom = size / (bounds * 1.3)).
 // v13 reads numbers as pixels, so express the same fit as a viewport percentage.
-export const FIT_VIEW_OPTIONS = { padding: `${((1 - 1 / 1.3) / 2) * 100}%` as const };
+// Never zooms in past 100%: the first entity would fill the canvas and push the next one out of sight.
+export const FIT_VIEW_OPTIONS = { padding: `${((1 - 1 / 1.3) / 2) * 100}%` as const, maxZoom: 1 };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -34,11 +35,11 @@ export function useCanvasActions() {
 
   const exportPngAction = useCallback(async () => {
     try {
-      await exportPng(getNodes());
+      await exportPng();
     } catch (e) {
       void alertDialog(errMsg(e), t("canvas.pngFailed"));
     }
-  }, [getNodes, t]);
+  }, [t]);
 
   const exportSqlAction = useCallback(async () => {
     const { entities, relationships } = useErdStore.getState();

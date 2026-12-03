@@ -16,10 +16,10 @@ export const RELATIONSHIP_TYPES: RelationshipType[] = [
 
 const HIDDEN_IN_PICKER: RelationshipType[] = ["ONE_TO_ONE_IDENTIFYING_SOLID", "ONE_TO_ONE_OPTIONAL"];
 
-/** Short description of a relationship's sides (e.g. "1:M · 식별 · …"). */
+/** Short description of a relationship's sides (e.g. "1:N · 식별 · …"). */
 export function relationshipSideLabel(s: RelationshipSides, t: TFn) {
   return t("rel.sideLabel", {
-    card: s.childCardinality === "many" ? "1:M" : "1:1",
+    card: s.childCardinality === "many" ? "1:N" : "1:1",
     kind: t(s.identifying ? "rel.identifying" : "rel.nonIdentifying"),
     parent: t(s.parentOptional ? "rel.dashed" : "rel.solid"),
     child: t(s.childOptional ? "rel.dashed" : "rel.solid"),

@@ -21,7 +21,7 @@ const c = (id: string, name: string, type: string, o: any = {}) => ({ id, name, 
 cases.push(["edge-cases", [
   { id: "a", name: "dept", logicalName: "부서's", description: "", color: "", columns: [c("a1", "id", "BIGINT", { pk: true, ai: true }), c("a2", "manager_id", "BIGINT", { fk: true, ref: { refEntityId: "b", refColumnId: "b1" } })] },
   { id: "b", name: "employee", logicalName: "", description: "직원", color: "", columns: [c("b1", "id", "INT", { pk: true, ai: true }), c("b2", "dept_id", "BIGINT", { fk: true, nn: true, ref: { refEntityId: "a", refColumnId: "a1" } }),
-    ...["VARCHAR", "INT", "BIGINT", "BOOLEAN", "TEXT", "DATE", "DATETIME", "TIMESTAMP", "DECIMAL", "FLOAT", "CHAR", "SMALLINT", "TINYINT", "UUID", "JSON", "BLOB"].map((t, i) => c(`t${i}`, `col_${t.toLowerCase()}`, t, { ln: i === 0 ? `it's "quoted"` : "" })),
+    ...["VARCHAR", "INT", "BIGINT", "BOOLEAN", "TEXT", "DATE", "DATETIME", "TIMESTAMP", "DECIMAL", "FLOAT", "DOUBLE", "CHAR", "SMALLINT", "TINYINT", "UUID", "JSON", "BLOB"].map((t, i) => c(`t${i}`, `col_${t.toLowerCase()}`, t, { ln: i === 0 ? `it's "quoted"` : "" })),
     c("b9", "order", "INT", { uq: true })] },
 ]]);
 

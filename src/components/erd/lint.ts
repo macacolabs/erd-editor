@@ -23,7 +23,7 @@ export interface Problem {
 
 const findSubtype = (e: Entity, id: string) => (e.subtypeGroups ?? []).some((g) => g.subtypes.some((x) => x.id === id));
 
-const NUMERIC = new Set(["INT", "BIGINT", "SMALLINT", "TINYINT", "DECIMAL", "FLOAT"]);
+const NUMERIC = new Set(["INT", "BIGINT", "SMALLINT", "TINYINT", "DECIMAL", "FLOAT", "DOUBLE"]);
 /** A typed default that clearly cannot fit the type: words for numbers, anything but 0/1/TRUE/FALSE for booleans.
  *  Keywords, function calls and quoted/parenthesized values are left to the database. */
 function badDefault(type: string, raw: string | undefined): boolean {

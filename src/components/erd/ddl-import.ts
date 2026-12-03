@@ -1,5 +1,6 @@
 // Reads CREATE TABLE DDL (MySQL / PostgreSQL, including mysqldump --no-data and pg_dump --schema-only output)
 // into a diagram file. Pure (no DOM). Statements it does not model are skipped and reported as warnings.
+import { autoLayout, estimatedNodes } from "./layout.ts";
 import type { Column, DiagramFile, Entity, FkAction, Relationship, TableIndex } from "./types";
 
 export interface ImportWarning {
@@ -355,7 +356,7 @@ export function mapType(raw: string): { type: string; size: string; ai?: boolean
     case "double":
     case "double precision":
     case "float8":
-      return { type: "FLOAT", size: "53", unsigned };
+      return { type: "DOUBLE", size: "", unsigned };
     case "uuid":
       return { type: "UUID", size: "" };
     case "json":
@@ -412,7 +413,7 @@ const STOP = new Set([
   "GENERATED", "COLLATE", "CHARACTER", "CHARSET", "DEFAULT", "KEY", "VISIBLE", "INVISIBLE", "STORAGE", "COLUMN_FORMAT",
 ]);
 
-const NUMERIC_TYPES = new Set(["INT", "BIGINT", "SMALLINT", "TINYINT", "DECIMAL", "FLOAT"]);
+const NUMERIC_TYPES = new Set(["INT", "BIGINT", "SMALLINT", "TINYINT", "DECIMAL", "FLOAT", "DOUBLE"]);
 
 /** normalize a DEFAULT expression read from DDL to what the editor would hold */
 function normalizeDefault(expr: string, type: string): { value?: string; ai?: boolean } {
@@ -497,7 +498,7 @@ const tkey = (schema: string, name: string) => `${schema.toLowerCase()}.${name.t
 
 /**
  * Parse DDL into a diagram. Entity / column ids start with `idPrefix` (unique per import), so the result can
- * sit next to other entities. Tables are laid out on a simple grid; the editor may run auto layout after.
+ * sit next to other entities. Tables are arranged along their relationships.
  */
 export function importDdl(src: string, idPrefix = `imp${Date.now().toString(36)}`): ImportResult {
   const { toks, backtick, dollar } = tokenize(src);
@@ -1020,15 +1021,8 @@ export function importDdl(src: string, idPrefix = `imp${Date.now().toString(36)}
     }
   }
 
-  // grid layout (the editor can run auto layout afterwards)
-  const perRow = Math.max(1, Math.ceil(Math.sqrt(entities.length)));
-  let y = 0;
-  const file: DiagramFile = { version: "1.0", entities: [], relationships, memos: [] };
-  for (let r = 0; r * perRow < entities.length; r++) {
-    const row = entities.slice(r * perRow, (r + 1) * perRow);
-    row.forEach((e, i) => file.entities.push({ entity: e, position: { x: i * 320, y } }));
-    y += 80 + 26 * Math.max(...row.map((e) => e.columns.length));
-  }
+  const positions = autoLayout(estimatedNodes(entities), relationships);
+  const file: DiagramFile = { version: "1.0", entities: entities.map((entity) => ({ entity, position: positions[entity.id] })), relationships, memos: [] };
   if (/\bAUTO_INCREMENT\b|\bENGINE\s*=/i.test(src)) myHints += 2;
   if (/::|\bSERIAL\b|\bnextval\b|\bIDENTITY\b|\bCOMMENT ON\b/i.test(src)) pgHints += 2;
   return { file, warnings, dialect: pgHints > myHints ? "postgresql" : "mysql" };

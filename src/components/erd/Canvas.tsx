@@ -388,7 +388,7 @@ export function Canvas() {
         <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
           <span className="material-symbols-outlined text-[48px] text-outline-variant mb-4">schema</span>
           <p className="text-sm text-on-surface-variant m-0">
-            {t("canvas.emptyBefore")} <strong className="text-primary font-semibold">Add Entity</strong>{" "}
+            {t("canvas.emptyBefore")} <strong className="text-primary font-semibold">{t("menu.addEntity")}</strong>{" "}
             {t("canvas.emptyAfter")}
           </p>
           <p className="text-xs text-outline mt-1.5">{t("canvas.emptyHint2")}</p>

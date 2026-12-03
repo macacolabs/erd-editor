@@ -7,7 +7,7 @@ import type { RelationshipSides } from "../types";
 
 export function relationshipSummary(s: RelationshipSides, t: TFn): string {
   return t("rel.sideLabel", {
-    card: s.childCardinality === "many" ? "1:M" : "1:1",
+    card: s.childCardinality === "many" ? "1:N" : "1:1",
     kind: t(s.identifying ? "rel.identifying" : "rel.nonIdentifying"),
     parent: t(s.parentOptional ? "rel.dashed" : "rel.solid"),
     child: t(s.childOptional ? "rel.dashed" : "rel.solid"),

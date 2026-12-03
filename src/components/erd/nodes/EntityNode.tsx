@@ -463,6 +463,7 @@ function EntityNodeImpl({ data }: NodeProps<EntityFlowNode>) {
                 style={{ background: participantColor(p) }}
                 title={t("collab.focusing", { name: p.username })}
                 data-testid="entity-watcher"
+                data-export-hide
               >
                 {p.username}
               </span>
@@ -515,6 +516,7 @@ function EntityNodeImpl({ data }: NodeProps<EntityFlowNode>) {
         </div>
         {colorOpen && (
           <div
+            data-export-hide
             className="absolute z-[100] top-10 right-0 p-2 rounded-lg bg-surface-container border border-outline-variant shadow-xl grid grid-cols-4 gap-1"
             onClick={(e) => e.stopPropagation()}
           >
@@ -598,6 +600,7 @@ function EntityHoverPreview({
     <div
       className="absolute z-[90] top-10 right-0 w-72 max-h-80 overflow-y-auto custom-scrollbar p-3 rounded-lg bg-surface-container border border-outline-variant shadow-xl flex flex-col gap-2"
       data-testid="entity-hover-preview"
+      data-export-hide
       onClick={(e) => e.stopPropagation()}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}

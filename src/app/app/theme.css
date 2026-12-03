@@ -204,6 +204,12 @@ body {
     0 0 0 3px color-mix(in srgb, var(--erd-primary) 22%, transparent),
     var(--erd-shadow);
 }
+/* PNG export: selection is not part of the picture (lines: see plainLines in export.ts) */
+.erd-exporting .react-flow__node .entity-node {
+  border-color: var(--erd-node-border) !important;
+  box-shadow: var(--erd-shadow);
+  transition: none;
+}
 .react-flow__background {
   background: var(--erd-canvas) !important;
 }

@@ -121,6 +121,7 @@ export function DialogHost() {
               }}
               placeholder={dialog.placeholder}
               autoFocus
+              onFocus={(e) => e.target.select()}
               data-testid="dialog-input"
               className="bg-surface border border-outline-variant rounded px-3 py-2 text-sm text-on-surface focus:border-primary outline-none"
             />

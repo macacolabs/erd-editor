@@ -121,4 +121,31 @@ assert.deepEqual(fkCols(s, "q").map((c: any) => [c.id, c.fkRelationshipId]), [["
 s = applyOp(s, "deleteRelationship", ["rb"]);
 assert.equal(fkCols(s, "q").length, 0);
 
+// ---- connecting two entities never takes away the child's own primary key ----
+const two = () => D.addEntity(D.addEntity(empty, { id: "e1", columns: [D.defaultIdColumn("k1")] }).doc, { id: "e2", columns: [D.defaultIdColumn("k2")] }).doc;
+const link = (d: any, type: string, from = "e1", to = "e2", rid = "r") => applyOp(d, "addRelationship", [from, to, type, null, { relationshipId: rid, fkColumnIds: [`f_${rid}`] }, null]);
+const shape = (d: any, id: string) => E(d, id).columns.map((c: any) => [c.name, c.isPK, c.isFK]);
+for (const type of ["ONE_TO_MANY_NON_IDENTIFYING", "ONE_TO_MANY_OPTIONAL", "ONE_TO_ONE_NON_IDENTIFYING"]) {
+  const d = link(two(), type);
+  assert.deepEqual(shape(d, "e2"), [["id", true, false], ["Entity1_id", false, true]], type);
+  assert.ok(!L.lintDoc(d).some((p: any) => p.code === "lint.noPk"));
+  assert.match(pgSql(d), /CREATE TABLE "Entity2" \([^;]*PRIMARY KEY \("id"\)/);
+  await runPg(pgSql(d), `INSERT INTO "Entity1" VALUES (1); INSERT INTO "Entity2" VALUES (1, 1), (2, 1);`);
+}
+// identifying 1:N: the parent key joins the child's own key, so one parent can have many children
+const ident = link(two(), "ONE_TO_MANY_IDENTIFYING");
+assert.deepEqual(shape(ident, "e2"), [["id", true, false], ["Entity1_id", true, true]]);
+await runPg(pgSql(ident), `INSERT INTO "Entity1" VALUES (1); INSERT INTO "Entity2" VALUES (1, 1), (2, 1);`);
+// identifying 1:1: the shared key is the point
+assert.deepEqual(shape(link(two(), "ONE_TO_ONE_IDENTIFYING"), "e2"), [["id", true, true]]);
+// a junction table whose key columns were typed first: both become FKs, no duplicates
+let jn: any = ent(empty, "o", "orders", [col("o1", "order_code", { isPK: true })]);
+jn = ent(jn, "m", "menu", [col("m1", "menu_code", { isPK: true })]);
+jn = ent(jn, "x", "order_menu", [col("x1", "order_code", { isPK: true }), col("x2", "menu_code", { isPK: true })]);
+jn = link(link(jn, "ONE_TO_MANY_IDENTIFYING", "o", "x", "ro"), "ONE_TO_MANY_IDENTIFYING", "m", "x", "rm");
+assert.deepEqual(shape(jn, "x"), [["order_code", true, true], ["menu_code", true, true]]);
+// the reported FK columns carry the names they got
+assert.deepEqual(D.addRelationship(two(), "e1", "e2", "ONE_TO_MANY_NON_IDENTIFYING").fkColumnsAdded.map((c: any) => c.name), ["Entity1_id"]);
+assert.equal(D.defaultIdColumn().isUnique, false, "PRIMARY KEY is enough");
+
 console.log("FK model tests: all passed");

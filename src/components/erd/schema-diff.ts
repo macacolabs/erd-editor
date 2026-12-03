@@ -162,10 +162,17 @@ export function typeChangeRisk(a: Column, b: Column, dialect: SqlDialect): { ris
     const [p2, s2 = 0] = pb;
     return p2 - s2 >= p1 - s1 && s2 >= s1 ? { risk: "safe", why: undefined } : { risk: "danger", why: "narrowing" };
   }
-  if (ta in INT_RANK && ta !== "BOOLEAN" && (tb === "DECIMAL" || tb === "FLOAT")) return { risk: "caution", why: "typeChange" };
+  if (ta === "FLOAT" && tb === "DOUBLE") return { risk: "safe", why: undefined };
+  if (ta in INT_RANK && ta !== "BOOLEAN" && (tb === "DECIMAL" || tb === "FLOAT" || tb === "DOUBLE")) return { risk: "caution", why: "typeChange" };
   if (tb === "TEXT" && ta !== "BLOB" && ta !== "JSON") return { risk: "caution", why: "typeChange" };
   return { risk: "danger", why: "typeChange" };
 }
+
+/** comparable form of a type: FLOAT(25–53) is what both databases store as a double (older imports wrote FLOAT(53)) */
+const normType = (type: string, dialect: SqlDialect) => {
+  const m = /^FLOAT\((\d+)\)$/.exec(type);
+  return m && Number(m[1]) > 24 ? (dialect === "mysql" ? "DOUBLE" : "DOUBLE PRECISION") : type;
+};
 
 /** comparable form of a DEFAULT clause ('x' and x, now() and CURRENT_TIMESTAMP are the same) */
 const normDefault = (c: Column, dialect: SqlDialect) => {
@@ -339,7 +346,7 @@ export function diffSchemas(before: Model, after: Model, dialect: SqlDialect, he
       }
       const typeA = sqlType(ca, dialect);
       const typeB = sqlType(cb, dialect);
-      const typeChanged = typeA !== typeB;
+      const typeChanged = normType(typeA, dialect) !== normType(typeB, dialect);
       const nullChanged = nullable(ca) !== nullable(cb);
       const defChanged = normDefault(ca, dialect) !== normDefault(cb, dialect);
       const aiChanged = isAutoIncrement(ca) !== isAutoIncrement(cb);

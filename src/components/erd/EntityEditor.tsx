@@ -222,7 +222,7 @@ export function ColumnRow({ col, onUpdate, onDelete, dragging, dragOver, onDragS
             </span>
           )}
           <span className="flex-1 flex items-baseline gap-1.5 min-w-0">
-            <span className="text-on-surface font-mono text-xs truncate">{col.name || "(unnamed)"}</span>
+            <span className="text-on-surface font-mono text-xs truncate">{col.name || t("column.unnamed")}</span>
             {col.logicalName && (
               <span className="text-on-surface-variant font-sans text-[10px] truncate shrink-0 max-w-20">
                 {col.logicalName}
@@ -250,14 +250,14 @@ export function ColumnRow({ col, onUpdate, onDelete, dragging, dragOver, onDragS
           <div className="flex items-center gap-2 w-full">
             <button
               className={`shrink-0 flex items-center cursor-pointer transition-opacity ${col.isPK ? "text-pk-color" : "text-outline-variant hover:text-pk-color"}`}
-              title="Toggle Primary Key"
+              title={t("column.togglePk")}
               onClick={() => onUpdate({ isPK: !col.isPK })}
             >
               <span className="material-symbols-outlined text-[18px]">key</span>
             </button>
             <button
               className={`shrink-0 flex items-center cursor-pointer transition-opacity ${col.isFK ? "text-fk-color" : "text-outline-variant hover:text-fk-color"}`}
-              title="Toggle Foreign Key"
+              title={t("column.toggleFk")}
               onClick={() => onUpdate({ isFK: !col.isFK })}
             >
               <span className="material-symbols-outlined text-[18px]">link</span>
@@ -293,7 +293,7 @@ export function ColumnRow({ col, onUpdate, onDelete, dragging, dragOver, onDragS
             <input
               className="w-16 bg-input-bg border border-outline-variant rounded px-2 py-1.5 text-on-surface font-mono text-xs focus:outline-none focus:border-primary"
               value={col.size}
-              placeholder="size"
+              placeholder={t("column.sizePlaceholder")}
               onChange={(e) => onUpdate({ size: e.target.value })}
             />
           </div>
