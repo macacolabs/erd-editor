@@ -37,6 +37,12 @@ export function createLimiter(max: number, windowMs: number, now: () => number =
   };
 }
 
+/** Whole number of 1 or more from the environment; anything else (unset, empty, a typo) keeps the default. */
+export function limitFromEnv(name: string, fallback: number, env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env[name]?.trim() || NaN);
+  return Number.isInteger(n) && n >= 1 ? n : fallback;
+}
+
 /**
  * Client address, honouring X-Forwarded-For only when TRUST_PROXY=1 (behind a reverse proxy). The last entry is
  * the one our proxy appended; earlier entries are whatever the client chose to send.

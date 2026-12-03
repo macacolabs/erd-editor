@@ -7,7 +7,7 @@
 
 **모델링**
 - 엔티티, 컬럼(물리명·논리명·타입·PK·FK·NOT NULL·UNIQUE), 메모
-- 관계선 8종(1:1 / 1:N, 식별 / 비식별, 필수 / 선택)과 외래키 자동 생성, 연결점·꺾임 위치 조정
+- 관계선 8종(1:1 / 1:N, 식별 / 비식별, 필수 / 선택. 관계를 그을 때 자주 쓰는 6종을 고르고 나머지는 관계 설정에서 바꿈)과 외래키 자동 생성, 연결점·꺾임 위치 조정
 - **슈퍼타입 / 서브타입**: 엔티티 안에 서브타입 영역을 그리는 Barker 방식 표기, 배타 / 포함 구분, 서브타입별 고유 속성,
   서브타입 상자에서 바로 관계선 연결
 - **배타 관계(Exclusive arc)**: 같은 자식으로 들어오는 관계들을 호로 묶어 표시
@@ -59,6 +59,7 @@ npm run dev          # http://localhost:3000/app
 | `DATABASE_URL` | (없음) | 지정하면 실제 PostgreSQL 사용. 예: `postgres://user:pass@host:5432/erd` |
 | `PGLITE_DIR` | `data/pglite` | `DATABASE_URL`이 없을 때 내장 DB 저장 위치 |
 | `PUBLIC_URL` | (없음) | 사람과 Claude가 접속하는 공개 주소(예: `https://erd.example.com`). 없으면 `/mcp`와 OAuth가 503 |
+| `REGISTER_PER_HOUR` | `10` | 접속 주소(IP)마다 1시간에 만들 수 있는 계정 수. 같은 공유기를 쓰는 강의실에서는 수강생 수보다 크게 설정 |
 | `MCP_LOCK_SECONDS` | `120` | Claude 편집 잠금이 편집 없이 유지되는 시간(초) |
 | `MCP_ACCESS_TTL_MIN` / `MCP_REFRESH_TTL_DAYS` | `60` / `30` | OAuth 액세스 토큰(분) / 리프레시 토큰(일) 수명 |
 

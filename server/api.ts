@@ -19,12 +19,13 @@ import {
 import { activeShare, createPersonalWorkspace, diagramAccess, personalWorkspaceId, workspaceRole, type WsRole } from "./access.ts";
 import { VersionConflict, type Collab } from "./collab.ts";
 import { createHistory, type History } from "./history.ts";
-import { clientIp, createLimiter } from "./rate-limit.ts";
+import { clientIp, createLimiter, limitFromEnv } from "./rate-limit.ts";
 
 // sign-in: 10 failures per 15 min per account and 30 per IP; sign-up: 10 per hour per IP
 const loginByUser = createLimiter(10, 15 * 60_000);
 const loginByIp = createLimiter(30, 15 * 60_000);
-const registerByIp = createLimiter(10, 60 * 60_000);
+// a classroom behind one router shares an address: raise REGISTER_PER_HOUR for the lesson
+const registerByIp = createLimiter(limitFromEnv("REGISTER_PER_HOUR", 10), 60 * 60_000);
 import { fromFile, isDiagramFile, toFile, type EditorDoc } from "./doc-format.ts";
 import { checkDiagramFile } from "../src/components/erd/file-format.ts";
 
