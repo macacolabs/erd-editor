@@ -131,3 +131,7 @@ src/components/erd/     편집기
 docs/collab-protocol.md API·동시편집 프로토콜
 ```
 
+
+## License
+
+[MIT](LICENSE)

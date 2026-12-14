@@ -2,6 +2,7 @@
   "name": "erd",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Browser ERD editor with supertype/subtype notation, real-time collaboration and SQL export",
   "engines": {
     "node": ">=24"
