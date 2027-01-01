@@ -22,7 +22,7 @@
     "@electric-sql/pglite": "^0.6.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@xyflow/react": "^13.0.3",
-    "html-to-image": "^1.11.13",
+    "html-to-image": "^2.3.72",
     "next": "16.4.6",
     "pg": "^8.23.1",
     "react": "19.3.1",
